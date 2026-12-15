@@ -58,6 +58,7 @@ type keySet struct {
 	timeout time.Duration
 	client  *http.Client
 	now     func() time.Time
+	parse   func([]byte) (map[string]verifyKey, error) // the key set document's reader
 
 	mu        sync.RWMutex
 	keys      map[string]verifyKey
@@ -213,7 +214,7 @@ func (s *keySet) fetch(ctx context.Context) (map[string]verifyKey, error) {
 	if err != nil || len(body) > jwksMaxBytes {
 		return nil, refuse(CodeKeySetUnavailable, "the key set of the issuer could not be read")
 	}
-	keys, err := parseKeySet(body)
+	keys, err := s.parse(body)
 	if err != nil {
 		return nil, err
 	}

@@ -4,6 +4,15 @@ All notable changes to this module. It follows [Semantic Versioning](https://sem
 version may break, but only with an entry here. The module is versioned by git tag (`go get
 github.com/authfi/authfi-go-sdk@v0.2.0`).
 
+## Unreleased
+
+### Added
+
+- **Verification of ML-DSA-44 and composite ML-DSA-44-Ed25519 tokens.** Keys come from the issuer's PQ key set
+  (`/.well-known/jwks-pq.json`) by `kid`; a composite token verifies only when both halves do, and never against a
+  classical key. `Config.Algorithms` names the algorithms of the API (default classical); the token never chooses, so a classical token cannot downgrade an API pinned to a PQ algorithm. Needs Go 1.27 (`crypto/mldsa`) to name a PQ algorithm.
+  Tested with the vectors shared by every AuthFI SDK (`testdata/pq`).
+
 ## 0.2.0
 
 The first tagged version. Earlier commits were consumed by pseudo-version.

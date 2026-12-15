@@ -47,7 +47,7 @@ func usersHandler(w http.ResponseWriter, r *http.Request) {
 
 `VerifyToken` (and the middleware) accept an access token only when all of these hold:
 
-- it is signed with RS256, PS256, ES256 or EdDSA by a key in the issuer's key set, and the algorithm is the one that key is for (person, agent, CIBA and delegated tokens all verify);
+- it is signed by a key in the issuer's key set, with an algorithm your API names in `Config.Algorithms` (default RS256, PS256, ES256 and EdDSA; ML-DSA-44 and ML-DSA-44-Ed25519 on request), which is the one that key is for (person, agent, CIBA and delegated tokens all verify). See [Post-quantum signatures](#post-quantum-signatures-ml-dsa-44-and-composite);
 - `typ` is `at+jwt`, so an ID token is refused as an access token;
 - `iss` is the configured issuer and `aud` includes one of the configured audiences. The audience is required, and AuthFI's own audiences (the issuer, anything under it, `authfi-console`, `authfi-workspace`) are refused: mint the token for your API with `resource=<your API's client id>`;
 - `exp` is present and in the future, with 60 seconds of leeway (`Config.Leeway`), and `nbf` and `iat` hold;
@@ -56,6 +56,32 @@ func usersHandler(w http.ResponseWriter, r *http.Request) {
 - with `Config.Revocations` set, neither its subject nor its actor was revoked after it was issued (see Revocation).
 
 A refusal is an `*authfi.Error`; read `Code` with `errors.As`. Nothing from the token is in the message.
+
+## Post-quantum signatures: ML-DSA-44 and composite
+
+An application can sign its tokens with pure ML-DSA-44 (FIPS 204) or with the composite ML-DSA-44 + Ed25519, instead
+of ES256. The SDK verifies both once you name the algorithm of your API:
+
+```go
+client := authfi.New(authfi.Config{
+    Issuer: "https://acme.authfi.io", Audience: []string{"my-api-client-id"},
+    Algorithms: []string{"ML-DSA-44-Ed25519"}, // add "ES256" while tokens still arrive in both
+})
+```
+
+- Your API names its algorithms; the token never chooses. Naming a PQ algorithm pins the verifier to the ones named: an
+  ES256 or RS256 token is refused (`token_alg_not_allowed`) unless you name that algorithm too.
+
+- The keys are read from the issuer's PQ key set, `<issuer>/.well-known/jwks-pq.json`, by `kid`. It is fetched on the
+  first such token, with the same cache and rate limit as the main key set. A PQ key is never read from the main key
+  set, and a classical key is never used for a PQ token.
+- `alg` is `ML-DSA-44` or `ML-DSA-44-Ed25519`. A composite signature is the ML-DSA-44 signature then the Ed25519
+  signature, and **both** must verify: either half alone is refused.
+- If the PQ key set cannot be fetched, the token is refused with `jwks_unavailable`; nothing falls back to another
+  key or algorithm.
+- Verification uses the standard library's `crypto/mldsa`, so naming a PQ algorithm needs **Go 1.27 or later**; with an
+  earlier Go, `New` reports it as a configuration error (`sdk_not_configured`) and every verification fails closed.
+  RS256, PS256, ES256 and EdDSA work on every Go version.
 
 ## Agent tokens
 

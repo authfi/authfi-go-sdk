@@ -54,6 +54,9 @@ func checkConfig(cfg Config) error {
 	if cfg.Leeway > maxLeeway {
 		return refuse(CodeNotConfigured, "Leeway is at most %s", maxLeeway)
 	}
+	if _, err := algorithmSet(cfg.Algorithms); err != nil {
+		return err
+	}
 	return checkAgentConfig(cfg)
 }
 
@@ -76,7 +79,7 @@ func (c *Client) VerifyToken(token string) (*Claims, error) {
 // claims. Every rule fails closed:
 //
 //   - the token is a compact JWS of three parts, at most 16 KiB;
-//   - alg is RS256, PS256, ES256 or EdDSA and is one the issuer's key named by kid may use;
+//   - alg is one of Config.Algorithms (default RS256, PS256, ES256, EdDSA), never taken from the token, and is one the issuer's key named by kid may use;
 //     none and HS* are refused, and keys never come from the token;
 //   - typ is at+jwt, which refuses an ID token, a transaction token and an event as a bearer;
 //   - iss equals Issuer, aud includes one of Audience, exp is present and in the future;
@@ -149,9 +152,7 @@ func (c *Client) verifyCompact(ctx context.Context, token, wantTyp string) ([]by
 	if err := decodeSegment(parts[0], &header); err != nil {
 		return nil, header, none, refuse(CodeMalformed, "the token header is not valid")
 	}
-	switch header.Alg {
-	case "RS256", "PS256", "ES256", "EdDSA":
-	default:
+	if !c.algs[header.Alg] {
 		return nil, header, none, refuse(CodeAlgNotAllowed, "the algorithm of the token is not accepted")
 	}
 	if present(header.Crit) {
@@ -168,7 +169,11 @@ func (c *Client) verifyCompact(ctx context.Context, token, wantTyp string) ([]by
 		return nil, header, none, refuse(CodeMalformed, "the token signature is not valid")
 	}
 
-	key, err := c.keys.get(ctx, header.Kid)
+	keys := c.keys
+	if isPQAlg(header.Alg) {
+		keys = c.pqKeys
+	}
+	key, err := keys.get(ctx, header.Kid)
 	if err != nil {
 		return nil, header, none, err
 	}
@@ -207,6 +212,8 @@ func verifySignature(alg string, pub any, signed, sig []byte) bool {
 	case "EdDSA":
 		k, ok := pub.(ed25519.PublicKey)
 		return ok && len(sig) == ed25519.SignatureSize && ed25519.Verify(k, signed, sig)
+	case algMLDSA44, algComposite:
+		return verifyPQ(alg, pub, signed, sig)
 	}
 	return false
 }
