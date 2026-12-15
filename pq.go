@@ -102,3 +102,31 @@ func compositeMessage(msg []byte) []byte {
 	out = append(out, 0)
 	return append(out, h[:]...)
 }
+
+// classicalAlgs are what an API accepts when it names no algorithm.
+var classicalAlgs = []string{"RS256", "PS256", "ES256", "EdDSA"}
+
+// algorithmSet turns the configured algorithms into the set a token's alg must be in. Nil means the
+// classical default. An empty list, an algorithm this SDK does not verify, or a PQ algorithm in a
+// build without Go 1.27 is a configuration error, so a typo can never widen what is accepted.
+func algorithmSet(names []string) (map[string]bool, error) {
+	if names == nil {
+		names = classicalAlgs
+	} else if len(names) == 0 {
+		return nil, refuse(CodeNotConfigured, "Algorithms is empty: omit it for the default, or name the algorithms of your API")
+	}
+	set := make(map[string]bool, len(names))
+	for _, n := range names {
+		switch n {
+		case "RS256", "PS256", "ES256", "EdDSA":
+		case algMLDSA44, algComposite:
+			if !pqSupported {
+				return nil, refuse(CodeNotConfigured, "Algorithms names %s, which needs Go 1.27 or later", n)
+			}
+		default:
+			return nil, refuse(CodeNotConfigured, "Algorithms names %q, which this SDK does not verify", n)
+		}
+		set[n] = true
+	}
+	return set, nil
+}

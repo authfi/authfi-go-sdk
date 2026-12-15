@@ -53,11 +53,19 @@ func (v vectorTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func vectorClient(t testing.TB, classical, pq []byte, missing ...string) *Client {
 	t.Helper()
+	return vectorClientPinned(t, vectorPin, classical, pq, missing...)
+}
+
+// vectorPin is the pin tokens.json is checked with.
+var vectorPin = []string{"ES256", algMLDSA44, algComposite}
+
+func vectorClientPinned(t testing.TB, pin []string, classical, pq []byte, missing ...string) *Client {
+	t.Helper()
 	m := map[string]bool{}
 	for _, p := range missing {
 		m[p] = true
 	}
-	return New(Config{Issuer: vectorIssuer, Audience: []string{"vectors-api"},
+	return New(Config{Issuer: vectorIssuer, Audience: []string{"vectors-api"}, Algorithms: pin,
 		HTTPClient: &http.Client{Transport: vectorTransport{classical: classical, pq: pq, missing: m}}})
 }
 
@@ -117,9 +125,9 @@ func TestSharedTokenVectors(t *testing.T) {
 			}
 			c := vectorClient(t, classical, pq, missing...)
 			claims, err := c.VerifyToken(v.Token)
-			if !pqSupported && isPQToken(v.Token) {
-				if vectorCode(err) != CodeAlgNotAllowed {
-					t.Fatalf("a build without Go 1.27 must refuse ML-DSA tokens as alg not allowed, got %v", err)
+			if !pqSupported {
+				if vectorCode(err) != CodeNotConfigured {
+					t.Fatalf("a build without Go 1.27 must refuse a PQ pin as a configuration error, got %v", err)
 				}
 				return
 			}
@@ -139,10 +147,79 @@ func TestSharedTokenVectors(t *testing.T) {
 	}
 }
 
-func isPQToken(tok string) bool {
-	h, _, _ := strings.Cut(tok, ".")
-	var hd tokenHeader
-	return decodeSegment(h, &hd) == nil && isPQAlg(hd.Alg)
+type pinCase struct {
+	Name   string   `json:"name"`
+	Token  string   `json:"token"`
+	Pin    []string `json:"pin"`
+	Valid  bool     `json:"valid"`
+	Reject string   `json:"reject"`
+}
+
+func pinningVectors(t testing.TB) (cases []pinCase, invalid []pinCase, classical []byte) {
+	t.Helper()
+	var doc struct {
+		Extra       []json.RawMessage `json:"extra_classical_keys"`
+		Cases       []pinCase         `json:"cases"`
+		InvalidPins []pinCase         `json:"invalid_pins"`
+	}
+	readVector(t, "pinning.json", &doc)
+	var set struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	readVector(t, "jwks-classical.json", &set)
+	merged, _ := json.Marshal(map[string]any{"keys": append(set.Keys, doc.Extra...)})
+	return doc.Cases, doc.InvalidPins, merged
+}
+
+// The app pins the algorithm: a token of any other one is refused whatever its signature, so an RS256
+// token cannot downgrade an app pinned to composite.
+func TestPinnedAlgorithmsAndDowngrade(t *testing.T) {
+	cases, _, classical := pinningVectors(t)
+	pq := readVector(t, "jwks-pq.json", nil)
+	if len(cases) < 13 {
+		t.Fatalf("expected the full pinning set, got %d", len(cases))
+	}
+	for _, v := range cases {
+		t.Run(v.Name, func(t *testing.T) {
+			pinsPQ := false
+			for _, a := range v.Pin {
+				pinsPQ = pinsPQ || isPQAlg(a)
+			}
+			c := vectorClientPinned(t, v.Pin, classical, pq)
+			claims, err := c.VerifyToken(v.Token)
+			if pinsPQ && !pqSupported {
+				if vectorCode(err) != CodeNotConfigured {
+					t.Fatalf("got %v", err)
+				}
+				return
+			}
+			if v.Valid {
+				if err != nil || claims == nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if vectorCode(err) != CodeAlgNotAllowed {
+				t.Fatalf("code %q, want %q (%v)", vectorCode(err), CodeAlgNotAllowed, err)
+			}
+		})
+	}
+}
+
+func TestInvalidPinsAreConfigurationErrors(t *testing.T) {
+	_, invalid, classical := pinningVectors(t)
+	if len(invalid) != 3 {
+		t.Fatalf("want 3 invalid pins, got %d", len(invalid))
+	}
+	for _, v := range invalid {
+		c := vectorClientPinned(t, v.Pin, classical, nil)
+		if err := c.Validate(); vectorCode(err) != CodeNotConfigured {
+			t.Errorf("%s: pin %v gave %v", v.Name, v.Pin, err)
+		}
+		if _, err := c.VerifyToken("a.b.c"); vectorCode(err) != CodeNotConfigured {
+			t.Errorf("%s: verification must fail closed, got %v", v.Name, err)
+		}
+	}
 }
 
 // A valid composite or ML-DSA token is refused when the issuer publishes its PQ keys in the classical key set:

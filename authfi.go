@@ -41,6 +41,12 @@ type Config struct {
 	// there is no way to skip the check, and AuthFI's own audiences (the issuer, anything under
 	// it, authfi-console, authfi-workspace) are refused.
 	Audience []string
+	// Algorithms names the signature algorithms this API's tokens use: any of RS256, PS256, ES256,
+	// EdDSA, ML-DSA-44 and ML-DSA-44-Ed25519. The algorithm comes from here, never from the token: a
+	// token signed with another one is refused before any key is fetched. Default (nil): RS256, PS256,
+	// ES256 and EdDSA. Naming a PQ algorithm pins the verifier to the ones named, so a classical token
+	// passes only if its algorithm is named too. The PQ algorithms need Go 1.27 or later.
+	Algorithms []string
 	// TenantID, when set, must equal the tenant_id of every token. Set it; a server that trusts
 	// more than one issuer cannot leave it out.
 	TenantID string
@@ -97,8 +103,9 @@ type Client struct {
 	cfgErr       error
 	permissions  map[string]*string // name → description
 	mu           sync.Mutex
-	keys         *keySet // the classical key set: RS256, PS256, ES256 and EdDSA keys
-	pqKeys       *keySet // the PQ key set: ML-DSA-44 and composite keys only, never mixed with keys
+	keys         *keySet          // the classical key set: RS256, PS256, ES256 and EdDSA keys
+	algs         map[string]bool  // the algorithms this API accepts; nil when the configuration is refused
+	pqKeys       *keySet          // the PQ key set: ML-DSA-44 and composite keys only, never mixed with keys
 	clock        func() time.Time // tests only
 	replay       ReplayGuard
 	nonces       *hmacNonces
@@ -154,6 +161,7 @@ func New(cfg Config) *Client {
 	}
 	c.cfg.ClientSecret, c.cfg.APIKey = "", ""
 	c.cfgErr = checkConfig(c.cfg)
+	c.algs, _ = algorithmSet(cfg.Algorithms)
 	c.initAgentChecks()
 	c.keys = &keySet{
 		url:     trimIssuer(cfg.Issuer) + jwksPath,

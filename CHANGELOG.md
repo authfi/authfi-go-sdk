@@ -10,7 +10,7 @@ github.com/authfi/authfi-go-sdk@v0.2.0`).
 
 - **Verification of ML-DSA-44 and composite ML-DSA-44-Ed25519 tokens.** Keys come from the issuer's PQ key set
   (`/.well-known/jwks-pq.json`) by `kid`; a composite token verifies only when both halves do, and never against a
-  classical key. Needs Go 1.27 (`crypto/mldsa`); earlier builds refuse these tokens with `token_alg_not_allowed`.
+  classical key. `Config.Algorithms` names the algorithms of the API (default classical); the token never chooses, so a classical token cannot downgrade an API pinned to a PQ algorithm. Needs Go 1.27 (`crypto/mldsa`) to name a PQ algorithm.
   Tested with the vectors shared by every AuthFI SDK (`testdata/pq`).
 
 ## 0.2.0
