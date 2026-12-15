@@ -97,7 +97,8 @@ type Client struct {
 	cfgErr       error
 	permissions  map[string]*string // name → description
 	mu           sync.Mutex
-	keys         *keySet
+	keys         *keySet // the classical key set: RS256, PS256, ES256 and EdDSA keys
+	pqKeys       *keySet // the PQ key set: ML-DSA-44 and composite keys only, never mixed with keys
 	clock        func() time.Time // tests only
 	replay       ReplayGuard
 	nonces       *hmacNonces
@@ -160,6 +161,15 @@ func New(cfg Config) *Client {
 		timeout: jwksFetchTimeout,
 		client:  cfg.HTTPClient,
 		now:     c.now,
+		parse:   parseKeySet,
+	}
+	c.pqKeys = &keySet{
+		url:     trimIssuer(cfg.Issuer) + pqJWKSPath,
+		ttl:     cfg.JWKSRefresh,
+		timeout: jwksFetchTimeout,
+		client:  cfg.HTTPClient,
+		now:     c.now,
+		parse:   parsePQKeySet,
 	}
 	return c
 }

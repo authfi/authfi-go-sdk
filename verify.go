@@ -76,7 +76,7 @@ func (c *Client) VerifyToken(token string) (*Claims, error) {
 // claims. Every rule fails closed:
 //
 //   - the token is a compact JWS of three parts, at most 16 KiB;
-//   - alg is RS256, PS256, ES256 or EdDSA and is one the issuer's key named by kid may use;
+//   - alg is RS256, PS256, ES256, EdDSA, ML-DSA-44 or ML-DSA-44-Ed25519 and is one the issuer's key named by kid may use;
 //     none and HS* are refused, and keys never come from the token;
 //   - typ is at+jwt, which refuses an ID token, a transaction token and an event as a bearer;
 //   - iss equals Issuer, aud includes one of Audience, exp is present and in the future;
@@ -151,6 +151,10 @@ func (c *Client) verifyCompact(ctx context.Context, token, wantTyp string) ([]by
 	}
 	switch header.Alg {
 	case "RS256", "PS256", "ES256", "EdDSA":
+	case algMLDSA44, algComposite:
+		if !pqSupported {
+			return nil, header, none, refuse(CodeAlgNotAllowed, "this build cannot verify ML-DSA tokens (they need Go 1.27)")
+		}
 	default:
 		return nil, header, none, refuse(CodeAlgNotAllowed, "the algorithm of the token is not accepted")
 	}
@@ -168,7 +172,11 @@ func (c *Client) verifyCompact(ctx context.Context, token, wantTyp string) ([]by
 		return nil, header, none, refuse(CodeMalformed, "the token signature is not valid")
 	}
 
-	key, err := c.keys.get(ctx, header.Kid)
+	keys := c.keys
+	if isPQAlg(header.Alg) {
+		keys = c.pqKeys
+	}
+	key, err := keys.get(ctx, header.Kid)
 	if err != nil {
 		return nil, header, none, err
 	}
@@ -207,6 +215,8 @@ func verifySignature(alg string, pub any, signed, sig []byte) bool {
 	case "EdDSA":
 		k, ok := pub.(ed25519.PublicKey)
 		return ok && len(sig) == ed25519.SignatureSize && ed25519.Verify(k, signed, sig)
+	case algMLDSA44, algComposite:
+		return verifyPQ(alg, pub, signed, sig)
 	}
 	return false
 }
