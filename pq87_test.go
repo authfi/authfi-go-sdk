@@ -91,7 +91,11 @@ func TestMLDSA87SharedVectors(t *testing.T) {
 
 // Off is today's behaviour: no ML-DSA-87 token passes, whatever else is pinned, and the key is not read.
 func TestMLDSA87IsOffByDefault(t *testing.T) {
-	for _, pin := range [][]string{nil, {"ES256"}, vectorPin} {
+	pins := [][]string{nil, {"ES256"}}
+	if pqSupported {
+		pins = append(pins, vectorPin) // before Go 1.27 naming a PQ algorithm is a configuration error
+	}
+	for _, pin := range pins {
 		c := client87(t, false, pin)
 		for _, v := range readTokens87(t) {
 			if !strings.HasPrefix(v.Name, "mldsa87_valid") {
