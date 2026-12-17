@@ -183,7 +183,9 @@ func New(cfg Config) *Client {
 		timeout: jwksFetchTimeout,
 		client:  cfg.HTTPClient,
 		now:     c.now,
-		parse:   func(body []byte) (map[string]verifyKey, error) { return parsePQKeys(body, cfg.AcceptMLDSA87AgentTokens) },
+		parse: func(body []byte) (map[string]verifyKey, error) {
+			return parsePQKeys(body, cfg.AcceptMLDSA87AgentTokens)
+		},
 	}
 	return c
 }
