@@ -9,3 +9,5 @@ const pqSupported = false
 func newPQPublicKey(string, []byte) (pqPublicKey, bool) { return pqPublicKey{}, false }
 
 func mldsa44Verify(pqPublicKey, []byte, []byte, []byte) bool { return false }
+
+func mldsa87Verify(pqPublicKey, []byte, []byte) bool { return false }

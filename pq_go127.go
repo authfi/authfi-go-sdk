@@ -9,14 +9,17 @@ const pqSupported = true
 
 // newPQPublicKey parses an encoded key of alg and refuses a wrong length.
 func newPQPublicKey(alg string, raw []byte) (pqPublicKey, bool) {
-	want := mldsa44PublicKeySize
-	if alg == algComposite {
+	want, params, mlPart := mldsa44PublicKeySize, mldsa.MLDSA44(), mldsa44PublicKeySize
+	switch alg {
+	case algComposite:
 		want = compositePublicSize
+	case algMLDSA87:
+		want, params, mlPart = mldsa87PublicKeySize, mldsa.MLDSA87(), mldsa87PublicKeySize
 	}
 	if len(raw) != want {
 		return pqPublicKey{}, false
 	}
-	pk, err := mldsa.NewPublicKey(mldsa.MLDSA44(), raw[:mldsa44PublicKeySize])
+	pk, err := mldsa.NewPublicKey(params, raw[:mlPart])
 	if err != nil {
 		return pqPublicKey{}, false
 	}
@@ -27,4 +30,10 @@ func newPQPublicKey(alg string, raw []byte) (pqPublicKey, bool) {
 func mldsa44Verify(pk pqPublicKey, msg, ctx, sig []byte) bool {
 	k, ok := pk.ml.(*mldsa.PublicKey)
 	return ok && mldsa.Verify(k, msg, sig, &mldsa.Options{Context: string(ctx)}) == nil
+}
+
+// mldsa87Verify checks a pure ML-DSA-87 signature of msg under the empty context.
+func mldsa87Verify(pk pqPublicKey, msg, sig []byte) bool {
+	k, ok := pk.ml.(*mldsa.PublicKey)
+	return ok && mldsa.Verify(k, msg, sig, &mldsa.Options{}) == nil
 }

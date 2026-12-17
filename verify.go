@@ -54,7 +54,7 @@ func checkConfig(cfg Config) error {
 	if cfg.Leeway > maxLeeway {
 		return refuse(CodeNotConfigured, "Leeway is at most %s", maxLeeway)
 	}
-	if _, err := algorithmSet(cfg.Algorithms); err != nil {
+	if _, err := algorithmSet(cfg.Algorithms, cfg.AcceptMLDSA87AgentTokens); err != nil {
 		return err
 	}
 	return checkAgentConfig(cfg)
@@ -212,7 +212,7 @@ func verifySignature(alg string, pub any, signed, sig []byte) bool {
 	case "EdDSA":
 		k, ok := pub.(ed25519.PublicKey)
 		return ok && len(sig) == ed25519.SignatureSize && ed25519.Verify(k, signed, sig)
-	case algMLDSA44, algComposite:
+	case algMLDSA44, algComposite, algMLDSA87:
 		return verifyPQ(alg, pub, signed, sig)
 	}
 	return false

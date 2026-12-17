@@ -47,6 +47,12 @@ type Config struct {
 	// ES256 and EdDSA. Naming a PQ algorithm pins the verifier to the ones named, so a classical token
 	// passes only if its algorithm is named too. The PQ algorithms need Go 1.27 or later.
 	Algorithms []string
+	// AcceptMLDSA87AgentTokens, when true, also accepts tokens signed with ML-DSA-87 (the project's
+	// agent-token key), whatever Algorithms names. Default false: ML-DSA-87 is on no allow-list and
+	// its keys are not read from the PQ key set. The key says its algorithm, never the token; the
+	// signature is pure ML-DSA-87 with the empty context. Needs Go 1.27 or later: before it, New
+	// reports the option as a configuration error.
+	AcceptMLDSA87AgentTokens bool
 	// TenantID, when set, must equal the tenant_id of every token. Set it; a server that trusts
 	// more than one issuer cannot leave it out.
 	TenantID string
@@ -105,7 +111,7 @@ type Client struct {
 	mu           sync.Mutex
 	keys         *keySet          // the classical key set: RS256, PS256, ES256 and EdDSA keys
 	algs         map[string]bool  // the algorithms this API accepts; nil when the configuration is refused
-	pqKeys       *keySet          // the PQ key set: ML-DSA-44 and composite keys only, never mixed with keys
+	pqKeys       *keySet          // the PQ key set: ML-DSA-44 and composite keys (and ML-DSA-87 when accepted), never mixed with keys
 	clock        func() time.Time // tests only
 	replay       ReplayGuard
 	nonces       *hmacNonces
@@ -161,7 +167,7 @@ func New(cfg Config) *Client {
 	}
 	c.cfg.ClientSecret, c.cfg.APIKey = "", ""
 	c.cfgErr = checkConfig(c.cfg)
-	c.algs, _ = algorithmSet(cfg.Algorithms)
+	c.algs, _ = algorithmSet(cfg.Algorithms, cfg.AcceptMLDSA87AgentTokens)
 	c.initAgentChecks()
 	c.keys = &keySet{
 		url:     trimIssuer(cfg.Issuer) + jwksPath,
@@ -177,7 +183,7 @@ func New(cfg Config) *Client {
 		timeout: jwksFetchTimeout,
 		client:  cfg.HTTPClient,
 		now:     c.now,
-		parse:   parsePQKeySet,
+		parse:   func(body []byte) (map[string]verifyKey, error) { return parsePQKeys(body, cfg.AcceptMLDSA87AgentTokens) },
 	}
 	return c
 }
