@@ -83,6 +83,27 @@ client := authfi.New(authfi.Config{
   earlier Go, `New` reports it as a configuration error (`sdk_not_configured`) and every verification fails closed.
   RS256, PS256, ES256 and EdDSA work on every Go version.
 
+### ML-DSA-87 agent tokens
+
+An agent token can also be signed with the project's ML-DSA-87 key. Verifying it is opt-in:
+
+```go
+client := authfi.New(authfi.Config{
+    Issuer: "https://acme.authfi.io", Audience: []string{"my-api-client-id"},
+    AcceptMLDSA87AgentTokens: true, // adds ML-DSA-87 to what Algorithms names; default false
+})
+```
+
+- With the option off (the default) nothing changes: ML-DSA-87 is on no allow-list and its keys are not read from the
+  PQ key set.
+- With it on, `alg` `ML-DSA-87` is accepted in addition to the algorithms you name. The key set entry (AKP, `alg`
+  `ML-DSA-87`, public key 2,592 bytes) says the algorithm and the token header must equal it; the signature is pure
+  ML-DSA-87 (4,627 bytes) over the JWS signing input with the empty context. An ML-DSA-87 key never verifies an
+  ML-DSA-44 or composite token, and the reverse; a wrong-length key or signature, a missing or unknown `kid`, and a
+  classical key under the same `kid` are refused with the codes above.
+- Like the other PQ algorithms it needs **Go 1.27 or later**: with an earlier Go, `New` reports the option as a
+  configuration error (`sdk_not_configured`).
+
 ## Agent tokens
 
 An agent token has an `agt_` subject or `client_id`, or an `act` claim. For these the SDK checks, by default, what a bearer check cannot:

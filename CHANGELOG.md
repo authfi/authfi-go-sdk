@@ -8,6 +8,11 @@ github.com/authfi/authfi-go-sdk@v0.2.0`).
 
 ### Added
 
+- **Opt-in verification of ML-DSA-87 agent tokens** (`Config.AcceptMLDSA87AgentTokens`, default false). Off, behaviour
+  is unchanged. On, `alg: ML-DSA-87` is accepted with a key of the PQ key set (AKP, 2,592 bytes), the header equal to
+  the key's algorithm, a 4,627-byte pure ML-DSA-87 signature and the empty context. Needs Go 1.27. Tested with the
+  ML-DSA-87 vectors shared with the kernel (`testdata/pq/*-87.json`).
+
 - **Verification of ML-DSA-44 and composite ML-DSA-44-Ed25519 tokens.** Keys come from the issuer's PQ key set
   (`/.well-known/jwks-pq.json`) by `kid`; a composite token verifies only when both halves do, and never against a
   classical key. `Config.Algorithms` names the algorithms of the API (default classical); the token never chooses, so a classical token cannot downgrade an API pinned to a PQ algorithm. Needs Go 1.27 (`crypto/mldsa`) to name a PQ algorithm.
