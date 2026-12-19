@@ -56,6 +56,7 @@ type Agent struct {
 	sem      chan struct{} // guards the cached token: a one-slot lock that a context can leave
 	cached   Token
 	renewAt  time.Time
+	refusal  refusalState // after a 401, 403 or 429, Token answers from here until the next attempt is due
 	discSem  chan struct{}
 	disc     discovered
 	discTime time.Time
@@ -258,9 +259,10 @@ func (a *Agent) sameHost(raw, what string) (string, error) {
 // --- HTTP ---
 
 type reply struct {
-	status int
-	body   []byte
-	nonce  string // the DPoP-Nonce header, when the endpoint sent one
+	status     int
+	body       []byte
+	nonce      string        // the DPoP-Nonce header, when the endpoint sent one
+	retryAfter time.Duration // the Retry-After header, zero when none
 }
 
 func (a *Agent) do(req *http.Request) (reply, error) {
@@ -274,7 +276,8 @@ func (a *Agent) do(req *http.Request) (reply, error) {
 	if err != nil || len(body) > maxReply {
 		return reply{}, errors.New("the reply could not be read")
 	}
-	return reply{status: resp.StatusCode, body: body, nonce: resp.Header.Get(headerDPoPNonce)}, nil
+	return reply{status: resp.StatusCode, body: body, nonce: resp.Header.Get(headerDPoPNonce),
+		retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}, nil
 }
 
 // scrubbedNetError keeps the failure and drops the URL, which may carry a query a caller built.
@@ -352,13 +355,30 @@ func (a *Agent) Token(ctx context.Context) (Token, error) {
 	if !a.cached.secret.IsEmpty() && a.now().Before(a.renewAt) {
 		return a.cached, nil
 	}
+	// A platform that refused this agent is not asked again until the backoff allows: a caller that
+	// asks for a token on every request would otherwise attest, and be refused, on every request.
+	if held := a.refusal.held(a.now()); held != nil {
+		return Token{}, held
+	}
 	tok, err := a.mint(ctx)
 	if err != nil {
 		if held, ok := a.stillValid(err); ok {
 			return held, nil
 		}
+		var te *TokenError
+		if errors.As(err, &te) && isRefusalStatus(te.Status) {
+			wait, quiet := a.refusal.refused(te, a.now())
+			if a.log != nil && (a.refusal.consecutive == 1 || quiet) {
+				a.log.Warn("agent: refused; backing off", "agent", a.id, "status", te.Status, "code", te.Code,
+					"next_attempt_in", wait.String(), "quiet", quiet)
+			}
+			return Token{}, err
+		}
 		a.logRefusal("client_credentials", err)
 		return Token{}, err
+	}
+	if n := a.refusal.cleared(); n > 0 && a.log != nil {
+		a.log.Info("agent: accepted again", "agent", a.id, "after_refusals", n)
 	}
 	skew := renewSkew
 	if life := tok.Expiry.Sub(a.now()); life/2 < skew {
@@ -433,7 +453,12 @@ func (a *Agent) mint(ctx context.Context) (Token, error) {
 			last = tokenFailure(r.status, r.body, assertion.Reveal())
 			continue
 		}
-		return parseToken(r.status, r.body, a.now(), assertion.Reveal())
+		tok, err := parseToken(r.status, r.body, a.now(), assertion.Reveal())
+		var te *TokenError
+		if errors.As(err, &te) {
+			te.RetryAfter = r.retryAfter
+		}
+		return tok, err
 	}
 	return Token{}, last
 }
