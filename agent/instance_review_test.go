@@ -150,7 +150,8 @@ func TestAChallengeThatFailsIsReportedAndLeavesTheKubernetesTokenUnspent(t *test
 				t.Fatal("nothing is attested without a nonce")
 			}
 			p.extraChallenge = nil
-			mustToken(t, a) // the same token file: it was never handed to an attest
+			p.advance(time.Minute) // a refusal is held for a few seconds before the next attempt
+			mustToken(t, a)        // the same token file: it was never handed to an attest
 		})
 	}
 }

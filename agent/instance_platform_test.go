@@ -66,6 +66,7 @@ type instPlatform struct {
 
 	// scripts
 	attestStatus   int                                               // when set, attest answers this status
+	retryAfter     string                                            // when set, refusals carry this Retry-After
 	mutate         func(claims map[string]any)                       // changes the attestation before it is signed
 	mutateHeader   func(header map[string]any)                       // changes the attestation header
 	tokenStatuses  []int                                             // statuses the token endpoint answers before succeeding
@@ -165,6 +166,9 @@ func (p *instPlatform) refuse(w http.ResponseWriter, status int, why string, arg
 		body = `{"error":"temporarily_unavailable","error_description":"temporarily_unavailable"}`
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if p.retryAfter != "" {
+		w.Header().Set("Retry-After", p.retryAfter)
+	}
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, body)
 }

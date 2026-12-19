@@ -414,6 +414,7 @@ func TestAnObservedInstanceIsToldWhatToDoWhenRefused(t *testing.T) {
 
 	p.observeOpen = true
 	rewriteToken(t, p, a.inst.evidence.(*kubernetesEvidence).path, "b")
+	p.advance(time.Minute) // a refusal is held for a few seconds before the next attempt
 	mustToken(t, a)
 }
 

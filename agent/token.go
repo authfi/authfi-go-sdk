@@ -63,7 +63,9 @@ type TokenError struct {
 	Code        string
 	Description string
 	Status      int
-	Err         error
+	// RetryAfter is the delay the platform asked for in Retry-After, zero when it sent none.
+	RetryAfter time.Duration
+	Err        error
 }
 
 func (e *TokenError) Error() string {

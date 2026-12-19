@@ -420,6 +420,7 @@ const (
 // attestFailure is the platform's refusal of a challenge or an attest, with what to check.
 func (a *Agent) attestFailure(r reply, secrets []string) *TokenError {
 	te := tokenFailure(r.status, r.body, secrets...)
+	te.RetryAfter = r.retryAfter
 	hint := ""
 	switch r.status {
 	case http.StatusUnauthorized:
