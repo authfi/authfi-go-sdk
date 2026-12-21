@@ -208,6 +208,11 @@ Or let the environment say it all: `agent.NewInstanceFromEnv()` reads `AUTHFI_IS
 
 The attestation and the token are cached, shared by concurrent callers, and renewed lazily on the call path a minute before they end: a warm call makes no request. A sign-in request is never sent twice, because its evidence works once; the platform answers every failed sign-in the same way, so the error says what to check and the reason is on the audit tape (`agent.attest.refused`). A Kubernetes token counts as used once the sign-in has sent it, so a connection that fails after the send leaves the next sign-in waiting until the kubelet rotates the file (up to about 8 minutes); a token that lives longer than 600 seconds is named before it is sent. If a renewal cannot reach the platform (no connection or a 5xx) while the current token is still valid, that token is used until it expires and a warning is logged; a refusal such as `invalid_client` is never softened. Acting for a person (CIBA, token exchange) is not yet available to an instance and returns code `not_supported`.
 
+## Machines with a TPM
+
+A machine outside the cloud can hold its identity in its TPM: the `tpm` module (`github.com/authfi/authfi-go-sdk/tpm`)
+enrols the machine, and `agent.WithInstanceKey` makes the TPM key the instance key. See [`tpm/README.md`](tpm/README.md).
+
 ## Revocation: stop an agent's tokens the moment AuthFI withdraws it
 
 Access tokens verify offline, so a revoked or suspended agent keeps working until its token expires, unless AuthFI tells you. AuthFI sends a signed Shared Signals event (RFC 8935 push) when an agent is revoked, suspended or deleted. A `Receiver` takes it and your `Client` refuses the agent's earlier tokens at once.

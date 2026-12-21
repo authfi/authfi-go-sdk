@@ -17,6 +17,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
@@ -121,21 +122,32 @@ func LoadKey(path, kid string) (*Key, error) {
 	return ParseKey(b, kid)
 }
 
+// NewKey makes a key from any crypto.Signer: a key held in a TPM, an HSM or a PKCS#11 token as
+// well as a software key. The algorithm follows the public key as for ParseKey. An ES256 signer
+// may answer ASN.1 DER, as crypto.Signer does for ECDSA; the SDK converts it to the raw r||s a JWS
+// carries. A key from a signer that is not a Go software key cannot be written to a file.
+func NewKey(s crypto.Signer, kid string) (*Key, error) {
+	if s == nil {
+		return nil, errors.New("agent: the signer is required")
+	}
+	return newKey(s, kid)
+}
+
 func newKey(s crypto.Signer, kid string) (*Key, error) {
 	k := &Key{signer: s}
-	switch pk := s.(type) {
-	case ed25519.PrivateKey:
+	switch pub := s.Public().(type) {
+	case ed25519.PublicKey:
 		k.alg = EdDSA
-	case *ecdsa.PrivateKey:
-		if pk.Curve != elliptic.P256() {
+	case *ecdsa.PublicKey:
+		if pub.Curve != elliptic.P256() {
 			return nil, errors.New("agent: an EC key must be on P-256 (ES256)")
 		}
 		k.alg = ES256
-	case *rsa.PrivateKey:
-		if bits := pk.N.BitLen(); bits < rsaMinBits || bits > rsaMaxBits {
+	case *rsa.PublicKey:
+		if bits := pub.N.BitLen(); bits < rsaMinBits || bits > rsaMaxBits {
 			return nil, fmt.Errorf("agent: an RSA key must be %d to %d bits, this one is %d", rsaMinBits, rsaMaxBits, bits)
 		}
-		if pk.E != rsaExponent {
+		if pub.E != rsaExponent {
 			return nil, errors.New("agent: an RSA key must use exponent 65537")
 		}
 		k.alg = PS256
@@ -172,6 +184,11 @@ func (k *Key) PublicJWK() map[string]string {
 // WriteFile writes the private key as PKCS#8 PEM to a new file readable by its owner only. It
 // refuses to overwrite.
 func (k *Key) WriteFile(path string) error {
+	switch k.signer.(type) {
+	case ed25519.PrivateKey, *ecdsa.PrivateKey, *rsa.PrivateKey:
+	default:
+		return errors.New("agent: this key lives in a device and cannot be exported: there is no file to write")
+	}
 	der, err := x509.MarshalPKCS8PrivateKey(k.signer)
 	if err != nil {
 		return errors.New("agent: the key could not be encoded")
@@ -194,18 +211,28 @@ func (k *Key) sign(data []byte) ([]byte, error) {
 		return k.signer.Sign(rand.Reader, data, crypto.Hash(0))
 	case ES256:
 		h := sha256.Sum256(data)
-		r, s, err := ecdsa.Sign(rand.Reader, k.signer.(*ecdsa.PrivateKey), h[:])
+		der, err := k.signer.Sign(rand.Reader, h[:], crypto.SHA256)
 		if err != nil {
 			return nil, err
 		}
-		out := make([]byte, 64)
-		r.FillBytes(out[:32])
-		s.FillBytes(out[32:])
-		return out, nil
+		return derToRawES256(der)
 	default:
 		h := sha256.Sum256(data)
 		return k.signer.Sign(rand.Reader, h[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256})
 	}
+}
+
+// derToRawES256 converts an ASN.1 DER ECDSA signature to the 64-byte r||s a JWS carries.
+func derToRawES256(der []byte) ([]byte, error) {
+	var sig struct{ R, S *big.Int }
+	if rest, err := asn1.Unmarshal(der, &sig); err != nil || len(rest) != 0 || sig.R == nil || sig.S == nil ||
+		sig.R.Sign() <= 0 || sig.S.Sign() <= 0 || sig.R.BitLen() > 256 || sig.S.BitLen() > 256 {
+		return nil, errors.New("the signer did not answer an ECDSA P-256 signature")
+	}
+	out := make([]byte, 64)
+	sig.R.FillBytes(out[:32])
+	sig.S.FillBytes(out[32:])
+	return out, nil
 }
 
 func (k Key) String() string               { return fmt.Sprintf("agent.Key(kid=%s, alg=%s)", k.kid, k.alg) }
