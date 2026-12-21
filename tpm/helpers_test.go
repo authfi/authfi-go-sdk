@@ -36,4 +36,3 @@ func copyDir(t *testing.T, from, to string) {
 		}
 	}
 }
-
