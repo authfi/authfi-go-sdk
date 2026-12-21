@@ -3,7 +3,9 @@ package tpm_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -346,7 +348,7 @@ func TestSoftwareModeNeverClaimsHardwareEvenIfThePlatformDoes(t *testing.T) {
 	p := fake.NewPlatform(t, tok)
 	p.ForceCustody = "hardware"
 	cfg := enrolCfg(p, nil, t.TempDir())
-	cfg.Software = true
+	cfg.Software, cfg.NoWait = true, true
 	if _, err := tpm.Enrol(context.Background(), cfg); err == nil {
 		t.Fatal("a software machine must never be recorded as hardware")
 	}
@@ -434,5 +436,19 @@ func TestInstanceFromTheEnvironmentUsesTheMachine(t *testing.T) {
 	}
 	if !strings.Contains(a.String(), "instance=device") {
 		t.Fatal(a.String())
+	}
+}
+
+func TestQualifyingMatchesTheContract(t *testing.T) {
+	got := hex.EncodeToString(tpm.Qualifying("c1", "n1"))
+	sum := sha256.Sum256([]byte("authfi-tpm-enrol/1\nc1\nn1"))
+	if got != hex.EncodeToString(sum[:]) || got != "0cd55e61e42728384d6d251cf74e6865fa82c707c0c1daaaf8b869f7518872b8" {
+		t.Fatalf("qualifying data %s", got)
+	}
+}
+
+func TestSoftwareMessageMatchesTheContract(t *testing.T) {
+	if string(tpm.SoftwareMessage("c1", "n1")) != "authfi-machine-enrol/1\nc1\nn1" {
+		t.Fatal("the software proof message changed")
 	}
 }
