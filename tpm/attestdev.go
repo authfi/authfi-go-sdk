@@ -129,6 +129,26 @@ func (a *attestAK) ActivateCredential(credential, encryptedSecret []byte) ([]byt
 	return secret, nil
 }
 
+func (a *attestAK) Quote(nonce []byte, indices []int) (QuoteResult, error) {
+	q, err := a.ak.QuotePCRs(a.d.t, nonce, attest.HashSHA256, indices)
+	if err != nil {
+		return QuoteResult{}, errors.New("tpm: the TPM could not quote the PCRs")
+	}
+	pcrs, err := a.d.t.PCRs(attest.HashSHA256)
+	if err != nil {
+		return QuoteResult{}, errors.New("tpm: the PCRs could not be read")
+	}
+	out := QuoteResult{Quote: q.Quote, Signature: q.Signature}
+	for _, p := range pcrs {
+		for _, i := range indices {
+			if p.Index == i {
+				out.PCRs = append(out.PCRs, PCRValue{Index: p.Index, Alg: "sha256", Digest: p.Digest})
+			}
+		}
+	}
+	return out, nil
+}
+
 func (a *attestAK) Marshal() ([]byte, error) {
 	b, err := a.ak.Marshal()
 	if err != nil {

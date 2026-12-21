@@ -85,7 +85,7 @@ func (p *Platform) attest(w http.ResponseWriter, r *http.Request) {
 	_, claims := jwtParts(req.Proof)
 	nonce, _ := claims["nonce"].(string)
 	if !d.nonces[nonce] {
-		p.refuse(w, 401, "EAGT002", "refused", "")
+		p.refuse(w, 401, "EAGT002", "proof_replayed", "")
 		return
 	}
 	d.nonces[nonce] = false

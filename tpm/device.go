@@ -40,6 +40,8 @@ type Params struct {
 type AK interface {
 	// Params states the key.
 	Params() Params
+	// Quote signs the nonce and the SHA-256 values of the PCRs at indices, as a TPM2_Quote does.
+	Quote(nonce []byte, indices []int) (QuoteResult, error)
 	// ActivateCredential recovers the secret a server sealed to this AK and the TPM's EK.
 	ActivateCredential(credential, encryptedSecret []byte) ([]byte, error)
 	// Marshal is the blob LoadAK takes. It is useless on another TPM.
@@ -58,4 +60,19 @@ type Key interface {
 	Marshal() ([]byte, error)
 	// Close unloads the key.
 	Close() error
+}
+
+// QuoteResult is a TPM quote: the TPMS_ATTEST and its signature by the AK, with the PCR values
+// it covers.
+type QuoteResult struct {
+	Quote     []byte
+	Signature []byte
+	PCRs      []PCRValue
+}
+
+// PCRValue is one PCR in a bank.
+type PCRValue struct {
+	Index  int
+	Alg    string
+	Digest []byte
 }

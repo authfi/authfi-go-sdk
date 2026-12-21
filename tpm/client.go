@@ -84,6 +84,10 @@ func (c *client) post(ctx context.Context, step string, status int, in, out any)
 	return nil
 }
 
+// ParseRefusal reads a platform refusal from its status and body, keeping only a code and a
+// reason of the expected shape.
+func ParseRefusal(status int, body []byte) *RefusedError { return refusal(status, body) }
+
 // refusal reads the kernel error envelope, accepting the code and reason at the top level or under
 // "error". Only values of the expected shape are kept.
 func refusal(status int, body []byte) *RefusedError {

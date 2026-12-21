@@ -39,12 +39,27 @@ type beginReply struct {
 	Credential      []byte `json:"credential"`
 	EncryptedSecret []byte `json:"encrypted_secret"`
 	ExpiresIn       int    `json:"expires_in"`
+	QuoteRequired   bool   `json:"quote_required"`
+	PCRIndices      []int  `json:"pcr_indices"`
+}
+
+type wirePCR struct {
+	Index  int    `json:"index"`
+	Alg    string `json:"alg"`
+	Digest []byte `json:"digest"`
+}
+
+type wireQuote struct {
+	Quote     []byte    `json:"quote"`
+	Signature []byte    `json:"signature"`
+	PCRs      []wirePCR `json:"pcrs"`
 }
 
 type finishRequest struct {
 	ChallengeID   string      `json:"challenge_id"`
 	Secret        []byte      `json:"secret,omitempty"`
 	Key           *wireParams `json:"key,omitempty"`
+	Quote         *wireQuote  `json:"quote,omitempty"`
 	SoftwareProof string      `json:"software_proof,omitempty"`
 }
 

@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 
 	"github.com/authfi/authfi-go-sdk/tpm"
@@ -29,6 +30,8 @@ type TPM struct {
 	TamperQualifying func([]byte) []byte
 	// Closed counts Close calls.
 	Closed int
+	// Quotes counts quotes made.
+	Quotes int
 }
 
 // NewTPM makes a TPM with its own endorsement key and storage key.
@@ -151,6 +154,26 @@ func (a *ak) ActivateCredential(credential, encryptedSecret []byte) ([]byte, err
 		return nil, errors.New("fake: bad encrypted secret")
 	}
 	return secret, nil
+}
+
+// PCRValue is the value the fake holds in a PCR.
+func PCRValue(i int) []byte { return sha256Sum([]byte(fmt.Sprintf("pcr-%d", i))) }
+
+func (a *ak) Quote(nonce []byte, indices []int) (tpm.QuoteResult, error) {
+	a.t.Quotes++
+	att := append([]byte("quote\n"), nonce...)
+	out := tpm.QuoteResult{}
+	for _, i := range indices {
+		att = append(att, fmt.Sprintf("\n%d", i)...)
+		out.PCRs = append(out.PCRs, tpm.PCRValue{Index: i, Alg: "sha256", Digest: PCRValue(i)})
+	}
+	h := sha256.Sum256(att)
+	sig, err := ecdsa.SignASN1(rand.Reader, a.key, h[:])
+	if err != nil {
+		return out, err
+	}
+	out.Quote, out.Signature = att, sig
+	return out, nil
 }
 
 func (a *ak) Marshal() ([]byte, error) {

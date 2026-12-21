@@ -36,6 +36,7 @@ type challenge struct {
 	software map[string]string
 	secret   []byte
 	spent    bool
+	pcrs     []int
 }
 
 // Platform is a fake of the three enrolment doors.
@@ -56,6 +57,8 @@ type Platform struct {
 	LeakInErrors bool
 	// ForceCustody makes finish answer this custody for every machine.
 	ForceCustody string
+	// RequirePCRs makes begin ask for a quote of these PCRs, as a project with PCR policy enforce does.
+	RequirePCRs []int
 
 	agent *agentDoors
 	keys  map[string]map[string]string
@@ -182,6 +185,10 @@ func (p *Platform) begin(w http.ResponseWriter, raw []byte) {
 		c.ek, c.akp = req.TPM.EKPublic, req.TPM.AK.Public
 		cred, _ := rsa.EncryptOAEP(sha256.New(), rand.Reader, ekPub, c.secret, sha256Sum(c.akp))
 		out["credential"], out["encrypted_secret"] = cred, []byte("wrapped")
+		if len(p.RequirePCRs) > 0 {
+			out["quote_required"], out["pcr_indices"] = true, p.RequirePCRs
+			c.pcrs = p.RequirePCRs
+		}
 	}
 	p.challenges[cid] = c
 	p.reply(w, 200, out)
@@ -192,7 +199,16 @@ func (p *Platform) finish(w http.ResponseWriter, raw []byte) {
 		ChallengeID   string `json:"challenge_id"`
 		Secret        []byte `json:"secret"`
 		SoftwareProof string `json:"software_proof"`
-		Key           *struct {
+		Quote         *struct {
+			Quote     []byte `json:"quote"`
+			Signature []byte `json:"signature"`
+			PCRs      []struct {
+				Index  int    `json:"index"`
+				Alg    string `json:"alg"`
+				Digest []byte `json:"digest"`
+			} `json:"pcrs"`
+		} `json:"quote"`
+		Key *struct {
 			Public            []byte `json:"public"`
 			CreateAttestation []byte `json:"create_attestation"`
 			CreateSignature   []byte `json:"create_signature"`
@@ -235,6 +251,15 @@ func (p *Platform) finish(w http.ResponseWriter, raw []byte) {
 		h := sha256.Sum256(req.Key.CreateAttestation)
 		if !ecdsa.VerifyASN1(akPub.(*ecdsa.PublicKey), h[:], req.Key.CreateSignature) {
 			p.refuse(w, 400, "EMACH016", "certify_invalid", "")
+			return
+		}
+		if c.pcrs != nil {
+			if !p.quoteOK(akPub.(*ecdsa.PublicKey), c, req.Quote) {
+				p.refuse(w, 400, "EMACH018", "pcr_missing", "")
+				return
+			}
+		} else if req.Quote != nil {
+			p.refuse(w, 400, "EMACH019", "bad_request", "")
 			return
 		}
 		pub, err := x509.ParsePKIXPublicKey(req.Key.Public)
@@ -301,4 +326,29 @@ func (p *Platform) serveAgentLocked(w http.ResponseWriter, r *http.Request) bool
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.serveAgent(w, r)
+}
+
+// quoteOK checks the AK's signature, the nonce and every named PCR value.
+func (p *Platform) quoteOK(ak *ecdsa.PublicKey, c *challenge, q *struct {
+	Quote     []byte `json:"quote"`
+	Signature []byte `json:"signature"`
+	PCRs      []struct {
+		Index  int    `json:"index"`
+		Alg    string `json:"alg"`
+		Digest []byte `json:"digest"`
+	} `json:"pcrs"`
+}) bool {
+	if q == nil || !strings.HasPrefix(string(q.Quote), "quote\n"+c.nonce) || len(q.PCRs) != len(c.pcrs) {
+		return false
+	}
+	h := sha256.Sum256(q.Quote)
+	if !ecdsa.VerifyASN1(ak, h[:], q.Signature) {
+		return false
+	}
+	for i, v := range q.PCRs {
+		if v.Index != c.pcrs[i] || v.Alg != "sha256" || string(v.Digest) != string(PCRValue(v.Index)) {
+			return false
+		}
+	}
+	return true
 }

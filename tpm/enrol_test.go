@@ -452,3 +452,56 @@ func TestSoftwareMessageMatchesTheContract(t *testing.T) {
 		t.Fatal("the software proof message changed")
 	}
 }
+
+func TestAQuoteIsMadeOverTheNonceWhenTheProjectEnforcesPCRs(t *testing.T) {
+	p := fake.NewPlatform(t, tok)
+	p.RequirePCRs = []int{0, 7}
+	dev := fake.NewTPM()
+	approveSoon(t, p)
+	m, err := tpm.Enrol(context.Background(), enrolCfg(p, dev, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	if dev.Quotes != 1 || !bytes.Contains(p.Bodies["finish"][0], []byte(`"quote"`)) {
+		t.Fatalf("quotes %d", dev.Quotes)
+	}
+}
+
+func TestNoQuoteIsMadeOrSentWhenNotAsked(t *testing.T) {
+	p := fake.NewPlatform(t, tok)
+	dev := fake.NewTPM()
+	approveSoon(t, p)
+	m, err := tpm.Enrol(context.Background(), enrolCfg(p, dev, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	if dev.Quotes != 0 || bytes.Contains(p.Bodies["finish"][0], []byte(`"quote"`)) {
+		t.Fatal("a quote was made or sent without being asked")
+	}
+}
+
+func TestAQuoteOfThePCRsTheProjectDidNotNameIsRefused(t *testing.T) {
+	p := fake.NewPlatform(t, tok)
+	p.RequirePCRs = []int{0, 99}
+	_, err := tpm.Enrol(context.Background(), enrolCfg(p, fake.NewTPM(), t.TempDir()))
+	if err == nil || !strings.Contains(err.Error(), "PCR that does not exist") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestSoftwareMachineSendsNoQuoteEvenIfAsked(t *testing.T) {
+	p := fake.NewPlatform(t, tok)
+	p.RequirePCRs = []int{0}
+	cfg := enrolCfg(p, nil, t.TempDir())
+	cfg.Software, cfg.NoWait = true, true
+	m, err := tpm.Enrol(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	if bytes.Contains(p.Bodies["finish"][0], []byte(`"quote"`)) {
+		t.Fatal("a software machine has no TPM to quote")
+	}
+}

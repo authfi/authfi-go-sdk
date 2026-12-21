@@ -30,6 +30,10 @@ type EnrolConfig struct {
 	// OnPending is called with the fingerprints once the platform has the request, so they can be
 	// shown to the person who approves it.
 	OnPending func(Fingerprints)
+	// ReplayFinish, when set, resends the same finish request once after it succeeded and passes
+	// the platform's answer (a refusal code and reason, or "accepted") to it. A verification aid:
+	// nothing is kept.
+	ReplayFinish func(result string)
 	// NoWait returns as soon as the request is pending instead of waiting for the decision.
 	NoWait bool
 	// PollInterval is how often the decision is asked for. Default: 5 s.
@@ -117,10 +121,17 @@ func (m *Machine) enrolTPM(ctx context.Context, c *client, cfg EnrolConfig) erro
 		return err
 	}
 	kp := toWire(m.tkey.Params())
+	fin := finishRequest{ChallengeID: b.ChallengeID, Secret: secret, Key: &kp}
+	if b.QuoteRequired {
+		if fin.Quote, err = m.quote(b); err != nil {
+			return err
+		}
+	}
 	var f finishReply
-	if err := c.post(ctx, "finish", http.StatusCreated, finishRequest{ChallengeID: b.ChallengeID, Secret: secret, Key: &kp}, &f); err != nil {
+	if err := c.post(ctx, "finish", http.StatusCreated, fin, &f); err != nil {
 		return err
 	}
+	replayFinish(ctx, c, cfg, fin)
 	if err := m.record(f, modeTPM, cfg, Fingerprint(ek.Public), Fingerprint(akParams.Public)); err != nil {
 		return err
 	}
@@ -128,6 +139,27 @@ func (m *Machine) enrolTPM(ctx context.Context, c *client, cfg EnrolConfig) erro
 		return err
 	}
 	return m.saveTPM(f)
+}
+
+// quote has the AK quote the PCRs the platform named, over the challenge nonce as sent.
+func (m *Machine) quote(b beginReply) (*wireQuote, error) {
+	if len(b.PCRIndices) == 0 || len(b.PCRIndices) > 24 {
+		return nil, errors.New("tpm: the platform asked for a quote of no PCRs or too many")
+	}
+	for _, i := range b.PCRIndices {
+		if i < 0 || i > 23 {
+			return nil, errors.New("tpm: the platform asked for a PCR that does not exist")
+		}
+	}
+	q, err := m.ak.Quote([]byte(b.Nonce), b.PCRIndices)
+	if err != nil {
+		return nil, err
+	}
+	out := &wireQuote{Quote: q.Quote, Signature: q.Signature}
+	for _, p := range q.PCRs {
+		out.PCRs = append(out.PCRs, wirePCR{Index: p.Index, Alg: p.Alg, Digest: p.Digest})
+	}
+	return out, nil
 }
 
 func (m *Machine) saveTPM(f finishReply) error {
@@ -160,9 +192,11 @@ func (m *Machine) enrolSoftware(ctx context.Context, c *client, cfg EnrolConfig)
 		return err
 	}
 	var f finishReply
-	if err := c.post(ctx, "finish", http.StatusCreated, finishRequest{ChallengeID: b.ChallengeID, SoftwareProof: proof}, &f); err != nil {
+	sfin := finishRequest{ChallengeID: b.ChallengeID, SoftwareProof: proof}
+	if err := c.post(ctx, "finish", http.StatusCreated, sfin, &f); err != nil {
 		return err
 	}
+	replayFinish(ctx, c, cfg, sfin)
 	if err := m.record(f, modeSoftware, cfg, "", ""); err != nil {
 		return err
 	}
@@ -204,4 +238,22 @@ func (m *Machine) persist(f finishReply, blobs map[string][]byte) error {
 		return err
 	}
 	return saveState(m.dir, m.st)
+}
+
+// replayFinish resends a finish request that was accepted and reports how the platform answers.
+func replayFinish(ctx context.Context, c *client, cfg EnrolConfig, fin finishRequest) {
+	if cfg.ReplayFinish == nil {
+		return
+	}
+	var again finishReply
+	err := c.post(ctx, "finish", http.StatusCreated, fin, &again)
+	var re *RefusedError
+	switch {
+	case err == nil:
+		cfg.ReplayFinish("accepted")
+	case errors.As(err, &re):
+		cfg.ReplayFinish(fmt.Sprintf("refused %s %s", re.Code, re.Reason))
+	default:
+		cfg.ReplayFinish("not answered")
+	}
 }
