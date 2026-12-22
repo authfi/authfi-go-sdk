@@ -30,6 +30,9 @@ type TPM struct {
 	TamperQualifying func([]byte) []byte
 	// Closed counts Close calls.
 	Closed int
+	// Cert and IssuerURLs are the EK certificate the TPM reports, and where its issuer is.
+	Cert       []byte
+	IssuerURLs []string
 	// Quotes counts quotes made.
 	Quotes int
 }
@@ -54,7 +57,9 @@ func (t *TPM) EKPublic() []byte {
 }
 
 // EK implements tpm.Device.
-func (t *TPM) EK() (tpm.EK, error) { return tpm.EK{Public: t.EKPublic()}, nil }
+func (t *TPM) EK() (tpm.EK, error) {
+	return tpm.EK{Public: t.EKPublic(), Cert: t.Cert, IssuerURLs: t.IssuerURLs}, nil
+}
 
 // Close implements tpm.Device.
 func (t *TPM) Close() error { t.Closed++; return nil }

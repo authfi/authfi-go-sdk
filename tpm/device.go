@@ -25,6 +25,8 @@ type EK struct {
 	Public []byte
 	Cert   []byte
 	Chain  [][]byte
+	// IssuerURLs are the CA Issuers addresses of the certificate, where its issuer can be fetched.
+	IssuerURLs []string
 }
 
 // Params is what a TPM states about a key it made: the TPMT_PUBLIC and the creation data,

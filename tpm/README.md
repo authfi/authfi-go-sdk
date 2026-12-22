@@ -57,6 +57,12 @@ In your own program: `go get github.com/authfi/authfi-go-sdk/tpm`.
    fingerprints with the ones printed on the machine, and approves it. `enrol` returns when the decision is made.
    `--no-wait` returns at once; `authfi-machine status` asks for the decision later.
 
+A physical TPM's endorsement key certificate usually needs its intermediate certificates to reach a vendor root. The
+command fetches them from the certificate's CA Issuers addresses (at most four certificates, http or https, 5 seconds
+and 64 KiB each, no redirect to another host) and sends them with the enrolment; only the address without its query is
+ever shown. On a host with no outbound access give them yourself with `--ek-chain-file intermediates.pem`
+(`--no-chain-fetch` turns fetching off).
+
 The blobs are saved in `/var/lib/authfi/tpm` on Linux and `%ProgramData%\AuthFI\tpm` on Windows (change it with
 `--state`), readable by their owner only (on Windows by SYSTEM, Administrators and the enrolling account). They are
 wrapped by the TPM that made them: copied to another machine they do not load, and that machine enrols as its own

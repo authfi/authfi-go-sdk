@@ -34,6 +34,18 @@ type EnrolConfig struct {
 	// the platform's answer (a refusal code and reason, or "accepted") to it. A verification aid:
 	// nothing is kept.
 	ReplayFinish func(result string)
+	// EKChain are intermediate certificates (DER) between the EK certificate and its root, sent
+	// with the enrolment. For a network with no outbound access.
+	EKChain [][]byte
+	// EKChainFile is a PEM file of such intermediates, or one DER certificate.
+	EKChainFile string
+	// NoChainFetch stops the client from fetching the EK certificate's issuers from their CA Issuers
+	// addresses. Otherwise it fetches up to four, http or https only, 5 s and 64 KiB each.
+	NoChainFetch bool
+	// ChainFetchTimeout is the time for each fetch. Default: 5 s.
+	ChainFetchTimeout time.Duration
+	// OnWarning receives notes about what could not be done, never a secret or a query string.
+	OnWarning func(string)
 	// NoWait returns as soon as the request is pending instead of waiting for the decision.
 	NoWait bool
 	// PollInterval is how often the decision is asked for. Default: 5 s.
@@ -98,6 +110,9 @@ func (m *Machine) enrolTPM(ctx context.Context, c *client, cfg EnrolConfig) erro
 	m.dev = dev
 	ek, err := dev.EK()
 	if err != nil {
+		return err
+	}
+	if ek.Chain, err = ekChain(ctx, ek, cfg); err != nil {
 		return err
 	}
 	if m.ak, err = dev.NewAK(); err != nil {
@@ -256,4 +271,23 @@ func replayFinish(ctx context.Context, c *client, cfg EnrolConfig, fin finishReq
 	default:
 		cfg.ReplayFinish("not answered")
 	}
+}
+
+// ekChain is the intermediates to send: those the device knows, those given, and those the EK
+// certificate's issuer addresses lead to.
+func ekChain(ctx context.Context, ek EK, cfg EnrolConfig) ([][]byte, error) {
+	chain := append([][]byte(nil), ek.Chain...)
+	chain = append(chain, cfg.EKChain...)
+	if cfg.EKChainFile != "" {
+		certs, err := certsFromFile(cfg.EKChainFile)
+		if err != nil {
+			return nil, err
+		}
+		chain = append(chain, certs...)
+	}
+	if len(ek.Cert) == 0 || cfg.NoChainFetch || len(ek.IssuerURLs) == 0 {
+		return chain, nil
+	}
+	f := chainFetcher{timeout: cfg.ChainFetchTimeout, warn: cfg.OnWarning}
+	return f.collect(ctx, ek.IssuerURLs, chain), nil
 }

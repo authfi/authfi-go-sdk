@@ -67,6 +67,7 @@ func (d *attestDevice) EK() (EK, error) {
 	out := EK{Public: pub}
 	if ek.Certificate != nil {
 		out.Cert = ek.Certificate.Raw
+		out.IssuerURLs = ek.Certificate.IssuingCertificateURL
 	}
 	return out, nil
 }
