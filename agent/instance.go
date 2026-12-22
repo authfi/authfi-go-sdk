@@ -93,6 +93,14 @@ func (c Configuration) validate() error {
 // WithImageDigest states the digest (sha256:<64 hex>) of the image the instance executes. Optional.
 func WithImageDigest(digest string) Option { return func(a *Agent) { a.imageDigest = digest } }
 
+// WithInstanceKey makes key the instance key: the key the attestation names, the DPoP proofs are
+// signed with and the token is bound to (cnf.jkt). Without it the instance makes a key in memory.
+// Give it a key made by NewKey from a TPM, so a token cannot be used from another machine. It
+// applies to NewInstance and NewInstanceFromEnv only.
+func WithInstanceKey(key *Key) Option {
+	return func(a *Agent) { a.instKey, a.instKeySet = key, true }
+}
+
 // WithAPIOrigin sets where the project's machine APIs are served, for a project on a custom domain.
 // Default: the issuer's origin.
 func WithAPIOrigin(origin string) Option { return func(a *Agent) { a.apiOrigin = origin } }
@@ -134,8 +142,10 @@ func NewInstance(issuer, agentID string, ev Evidence, cfg Configuration, opts ..
 	if err != nil {
 		return nil, err
 	}
-	base.inst = &instance{evidence: ev, cfg: cfg}
+	base.inst = &instance{evidence: ev, cfg: cfg, key: base.instKey}
 	switch {
+	case base.instKeySet && base.instKey == nil:
+		return nil, errors.New("agent: the instance key is nil")
 	case base.dpop != nil:
 		return nil, errors.New("agent: WithDPoP does not apply to an instance: its token is bound to its own key")
 	case base.imageDigest != "" && !imageDigestRE.MatchString(base.imageDigest):
@@ -155,6 +165,8 @@ func NewInstance(issuer, agentID string, ev Evidence, cfg Configuration, opts ..
 //	AUTHFI_AGENT_ID             agt_... (required)
 //	AUTHFI_DEVICE_KEY_FILE      the device key the agent was bound with (device evidence), with
 //	AUTHFI_DEVICE_KEY_KID       its key id (optional)
+//	AUTHFI_TPM_STATE            the directory of a machine enrolled with the tpm module: its TPM key
+//	                            is the device key and the instance key (needs the tpm module imported)
 //	AUTHFI_SERVICE_ACCOUNT_TOKEN_FILE  where the projected token is (default KubernetesTokenPath)
 //	AUTHFI_CONFIG_VERSION, AUTHFI_CONFIG_DIGEST  the approved configuration this instance runs
 //	AUTHFI_CONFIG_OBSERVE=1     instead of the two above, to be observed
@@ -184,8 +196,12 @@ func newInstanceFromLookup(get func(string) string, exists func(string) bool, op
 	if agentID == "" {
 		return nil, errors.New("agent: AUTHFI_AGENT_ID is required (agt_...)")
 	}
-	var ev Evidence
+	ev, tpmKey, err := envTPMEvidence(env)
+	if err != nil {
+		return nil, err
+	}
 	switch device, named := env("AUTHFI_DEVICE_KEY_FILE"), env("AUTHFI_SERVICE_ACCOUNT_TOKEN_FILE"); {
+	case ev != nil:
 	case device != "":
 		key, err := LoadKey(device, env("AUTHFI_DEVICE_KEY_KID"))
 		if err != nil {
@@ -206,6 +222,9 @@ func newInstanceFromLookup(get func(string) string, exists func(string) bool, op
 		return nil, err
 	}
 	var extra []Option
+	if tpmKey != nil {
+		extra = append(extra, WithInstanceKey(tpmKey))
+	}
 	if v := env("AUTHFI_IMAGE_DIGEST"); v != "" {
 		extra = append(extra, WithImageDigest(v))
 	}

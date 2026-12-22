@@ -27,3 +27,36 @@ jobs:
         run: go vet ./...
       - name: test
         run: go test -race -count=1 -cover ./...
+
+  tpm:
+    runs-on: authfi-ci-go
+    strategy:
+      matrix:
+        go: ['1.24', 'stable']
+    defaults:
+      run:
+        working-directory: tpm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ matrix.go }}
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+      - name: vet
+        run: go vet ./...
+      - name: test
+        run: go test -race -count=1 -cover ./...
+      - name: verification aid build (tpmreplay tag)
+        run: go test -tags tpmreplay -race -count=1 ./...
+      - name: a normal build has no replay aid
+        run: |
+          go build -o "$RUNNER_TEMP/authfi-machine" ./cmd/authfi-machine
+          if grep -a -q -e test-replay -e SetFinishReplay "$RUNNER_TEMP/authfi-machine"; then echo "::error::the replay aid is in a normal build"; exit 1; fi
+      - name: cross-compile authfi-machine without cgo
+        run: |
+          for target in linux/amd64 windows/amd64; do
+            CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" go build -o /dev/null ./cmd/authfi-machine
+          done

@@ -44,6 +44,8 @@ type Agent struct {
 	dpop     *Key // WithDPoP: the key token requests are proved with, and tokens are bound to
 
 	inst        *instance // set by NewInstance: the agent signs in by attestation and holds no key
+	instKey     *Key      // WithInstanceKey: the instance key, instead of a generated one
+	instKeySet  bool      // WithInstanceKey was used, even with nil
 	imageDigest string    // WithImageDigest, for an instance
 	apiOrigin   string    // WithAPIOrigin, for an instance
 

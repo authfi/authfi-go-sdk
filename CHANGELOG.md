@@ -8,6 +8,15 @@ github.com/authfi/authfi-go-sdk@v0.2.0`).
 
 ### Added
 
+- **Keys from any `crypto.Signer`, and a chosen instance key.** `agent.NewKey` makes a key from a signer held in a TPM,
+  an HSM or a PKCS#11 token; ES256 signing converts the signer's ASN.1 signature to the raw r||s a JWS carries, and
+  `WriteFile` refuses a key that cannot be exported. `agent.WithInstanceKey` makes that key the instance key, the key
+  the DPoP proofs are signed with and `cnf.jkt` names. `NewInstanceFromEnv` uses a machine enrolled with the `tpm`
+  module when `AUTHFI_TPM_STATE` is set (`agent.RegisterEnvEvidence` is the hook the `tpm` module registers).
+- **The `tpm` module** (`github.com/authfi/authfi-go-sdk/tpm`, its own `go.mod`): enrols a machine with a verified
+  TPM 2.0 on Linux and Windows, or as a labelled software machine on a host with no TPM, and ships the
+  `authfi-machine` command. See `tpm/README.md`.
+
 - **Opt-in verification of ML-DSA-87 agent tokens** (`Config.AcceptMLDSA87AgentTokens`, default false). Off, behaviour
   is unchanged. On, `alg: ML-DSA-87` is accepted with a key of the PQ key set (AKP, 2,592 bytes), the header equal to
   the key's algorithm, a 4,627-byte pure ML-DSA-87 signature and the empty context. Needs Go 1.27. Tested with the
