@@ -173,6 +173,16 @@ func TestEnvTPMStateWithoutTheTPMModuleSaysWhatToImport(t *testing.T) {
 	}
 }
 
+func TestEnvEvidenceBuilderReturningNothingIsRefused(t *testing.T) {
+	RegisterEnvEvidence(EnvTPMState, func(string) (Evidence, *Key, error) { return nil, nil, nil })
+	t.Cleanup(func() { unregisterEnvEvidence(EnvTPMState) })
+	env := map[string]string{"AUTHFI_ISSUER": "https://a.example", "AUTHFI_AGENT_ID": testInstAgent, EnvTPMState: "/x",
+		"AUTHFI_CONFIG_VERSION": "3", "AUTHFI_CONFIG_DIGEST": testCfgDigest}
+	if _, err := newInstanceFromLookup(envOf(env), func(string) bool { return false }); err == nil || !strings.Contains(err.Error(), "returned no evidence") {
+		t.Fatalf("a builder that returns no evidence or key must be refused: %v", err)
+	}
+}
+
 func TestEnvTPMStateAndDeviceKeyFileTogetherAreRefused(t *testing.T) {
 	key, _ := NewKey(newHSMSigner(t), "")
 	ev, _ := DeviceEvidence(key)

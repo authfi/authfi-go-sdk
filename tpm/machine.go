@@ -51,7 +51,7 @@ func (m *Machine) Custody() string { m.mu.Lock(); defer m.mu.Unlock(); return m.
 func (m *Machine) EKTrust() string { m.mu.Lock(); defer m.mu.Unlock(); return m.st.EKTrust }
 
 // Software reports whether the machine has no TPM and signs with a key in a file.
-func (m *Machine) Software() bool { return m.st.Mode == modeSoftware }
+func (m *Machine) Software() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.st.Mode == modeSoftware }
 
 // StatePath is the directory holding the machine's blobs.
 func (m *Machine) StatePath() string { return m.dir }
@@ -110,10 +110,11 @@ func (m *Machine) Refresh(ctx context.Context) (string, error) {
 		return "", errors.New("tpm: the platform answered a state this module does not know")
 	}
 	m.mu.Lock()
-	m.st.State = r.State
-	if r.Custody != "" {
-		m.st.Custody = r.Custody
+	if r.Custody != "" && r.Custody != m.st.Custody {
+		m.mu.Unlock()
+		return "", errors.New("tpm: the platform answered a custody that differs from the one this machine was enrolled with: it is not trusted")
 	}
+	m.st.State = r.State
 	st := m.st
 	m.mu.Unlock()
 	if err := saveState(m.dir, st); err != nil {
@@ -194,7 +195,10 @@ func LoadWith(dev Device, statePath string) (*Machine, error) {
 		if dev != nil {
 			_ = dev.Close()
 		}
-		return m, m.loadSoftware()
+		if err := m.loadSoftware(); err != nil {
+			return nil, err
+		}
+		return m, nil
 	}
 	if dev == nil {
 		if dev, err = Open(); err != nil {

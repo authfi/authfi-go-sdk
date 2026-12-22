@@ -59,6 +59,12 @@ type Platform struct {
 	ForceCustody string
 	// RequirePCRs makes begin ask for a quote of these PCRs, as a project with PCR policy enforce does.
 	RequirePCRs []int
+	// ForceEKSHA makes finish answer this EK fingerprint instead of the real one.
+	ForceEKSHA string
+	// StatusState and StatusCustody override what the status door answers.
+	StatusState, StatusCustody string
+	// EmptyChallenge makes a TPM begin answer carry no credential.
+	EmptyChallenge bool
 
 	agent *agentDoors
 	keys  map[string]map[string]string
@@ -185,6 +191,9 @@ func (p *Platform) begin(w http.ResponseWriter, raw []byte) {
 		c.ek, c.akp = req.TPM.EKPublic, req.TPM.AK.Public
 		cred, _ := rsa.EncryptOAEP(sha256.New(), rand.Reader, ekPub, c.secret, sha256Sum(c.akp))
 		out["credential"], out["encrypted_secret"] = cred, []byte("wrapped")
+		if p.EmptyChallenge {
+			delete(out, "credential")
+		}
 		if len(p.RequirePCRs) > 0 {
 			out["quote_required"], out["pcr_indices"] = true, p.RequirePCRs
 			c.pcrs = p.RequirePCRs
@@ -274,7 +283,12 @@ func (p *Platform) finish(w http.ResponseWriter, raw []byte) {
 	}
 	m.KeyJKT = jkt(jwk)
 	p.keys[m.KeyJKT] = jwk
-	if p.ForceCustody != "" {
+	if p.ForceEKSHA != "" {
+		m.EKSHA = p.ForceEKSHA
+	}
+	if p.ForceCustody == "-" {
+		m.Custody = ""
+	} else if p.ForceCustody != "" {
 		m.Custody = p.ForceCustody
 	}
 	sec := make([]byte, 16)
@@ -295,7 +309,14 @@ func (p *Platform) status(w http.ResponseWriter, raw []byte) {
 		p.refuse(w, 404, "EMACH020", "machine_not_found", "")
 		return
 	}
-	p.reply(w, 200, map[string]string{"state": m.State, "custody": m.Custody, "decision_reason": m.Reason})
+	state, custody := m.State, m.Custody
+	if p.StatusState != "" {
+		state = p.StatusState
+	}
+	if p.StatusCustody != "" {
+		custody = p.StatusCustody
+	}
+	p.reply(w, 200, map[string]string{"state": state, "custody": custody, "decision_reason": m.Reason})
 }
 
 func jkt(jwk map[string]string) string {

@@ -222,16 +222,30 @@ func (k *Key) sign(data []byte) ([]byte, error) {
 	}
 }
 
-// derToRawES256 converts an ASN.1 DER ECDSA signature to the 64-byte r||s a JWS carries.
+// derToRawES256 converts an ASN.1 DER ECDSA signature to the 64-byte r||s a JWS carries. It accepts
+// exactly a SEQUENCE of two minimally encoded INTEGERs, each in [1, n-1], and nothing after it.
 func derToRawES256(der []byte) ([]byte, error) {
-	var sig struct{ R, S *big.Int }
-	if rest, err := asn1.Unmarshal(der, &sig); err != nil || len(rest) != 0 || sig.R == nil || sig.S == nil ||
-		sig.R.Sign() <= 0 || sig.S.Sign() <= 0 || sig.R.BitLen() > 256 || sig.S.BitLen() > 256 {
-		return nil, errors.New("the signer did not answer an ECDSA P-256 signature")
+	bad := errors.New("the signer did not answer an ECDSA P-256 signature")
+	var seq asn1.RawValue
+	rest, err := asn1.Unmarshal(der, &seq)
+	if err != nil || len(rest) != 0 || seq.Class != asn1.ClassUniversal || seq.Tag != asn1.TagSequence || !seq.IsCompound {
+		return nil, bad
+	}
+	var r, s *big.Int
+	inner, err := asn1.Unmarshal(seq.Bytes, &r)
+	if err != nil {
+		return nil, bad
+	}
+	if inner, err = asn1.Unmarshal(inner, &s); err != nil || len(inner) != 0 {
+		return nil, bad
+	}
+	n := elliptic.P256().Params().N
+	if r.Sign() <= 0 || s.Sign() <= 0 || r.Cmp(n) >= 0 || s.Cmp(n) >= 0 {
+		return nil, bad
 	}
 	out := make([]byte, 64)
-	sig.R.FillBytes(out[:32])
-	sig.S.FillBytes(out[32:])
+	r.FillBytes(out[:32])
+	s.FillBytes(out[32:])
 	return out, nil
 }
 

@@ -505,3 +505,213 @@ func TestSoftwareMachineSendsNoQuoteEvenIfAsked(t *testing.T) {
 		t.Fatal("a software machine has no TPM to quote")
 	}
 }
+
+// --- the issuer ---
+
+func TestIssuerMustBeHTTPSOrLoopback(t *testing.T) {
+	for _, issuer := range []string{"http://acme.authfi.io", "ftp://acme.authfi.io", "https://user:pw@acme.authfi.io", "acme.authfi.io", "http://127.0.0.1.evil.example", ""} {
+		cfg := tpm.EnrolConfig{Issuer: issuer, Token: tok, StatePath: t.TempDir(), Software: true}
+		if _, err := tpm.Enrol(context.Background(), cfg); err == nil || strings.Contains(err.Error(), tok) || !strings.Contains(err.Error(), "own https address") {
+			t.Fatalf("%q must be refused, got %v", issuer, err)
+		}
+	}
+	p := fake.NewPlatform(t, tok) // http://127.0.0.1:port
+	cfg := enrolCfg(p, nil, t.TempDir())
+	cfg.Software, cfg.NoWait = true, true
+	m, err := tpm.Enrol(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("loopback http is allowed: %v", err)
+	}
+	m.Close()
+	for _, issuer := range []string{"http://localhost:1", "http://[::1]:1"} {
+		cfg := tpm.EnrolConfig{Issuer: issuer, Token: tok, StatePath: t.TempDir(), Software: true, NoWait: true}
+		_, err := tpm.Enrol(context.Background(), cfg)
+		if err == nil || !strings.Contains(err.Error(), "could not be reached") {
+			t.Fatalf("%s is loopback and must be tried: %v", issuer, err)
+		}
+	}
+}
+
+// --- custody is fixed at enrolment ---
+
+func TestAStatusAnswerCannotChangeCustody(t *testing.T) {
+	p := fake.NewPlatform(t, tok, "t2")
+	cfg := enrolCfg(p, nil, t.TempDir())
+	cfg.Software, cfg.NoWait = true, true
+	m, err := tpm.Enrol(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	p.StatusCustody = "hardware"
+	if _, err := m.Refresh(context.Background()); err == nil {
+		t.Fatal("a software machine must never be told it is hardware")
+	}
+	if m.Custody() != "software" {
+		t.Fatal(m.Custody())
+	}
+	tcfg := enrolCfg(p, fake.NewTPM(), t.TempDir())
+	tcfg.Token, tcfg.NoWait = "t2", true
+	hm, err := tpm.Enrol(context.Background(), tcfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hm.Close()
+	p.StatusCustody = "software"
+	if _, err := hm.Refresh(context.Background()); err == nil || hm.Custody() != "hardware" {
+		t.Fatalf("custody moved: %v %s", err, hm.Custody())
+	}
+}
+
+func TestAnUnknownStateIsRefused(t *testing.T) {
+	p := fake.NewPlatform(t, tok)
+	cfg := enrolCfg(p, nil, t.TempDir())
+	cfg.Software, cfg.NoWait = true, true
+	m, err := tpm.Enrol(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	p.StatusState = "superseded"
+	if _, err := m.Refresh(context.Background()); err == nil || m.State() != tpm.StatePending {
+		t.Fatalf("%v %s", err, m.State())
+	}
+}
+
+func TestSoftwareMachineIsSoftwareEvenWhenThePlatformStatesNoCustody(t *testing.T) {
+	p := fake.NewPlatform(t, tok)
+	p.ForceCustody = "-"
+	cfg := enrolCfg(p, nil, t.TempDir())
+	cfg.Software, cfg.NoWait = true, true
+	m, err := tpm.Enrol(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if m.Custody() != "software" {
+		t.Fatalf("custody %q", m.Custody())
+	}
+}
+
+// --- fingerprints are cross-checked ---
+
+func TestAPlatformThatComputesOtherFingerprintsIsNotTrusted(t *testing.T) {
+	p := fake.NewPlatform(t, tok)
+	p.ForceEKSHA = strings.Repeat("ab", 32)
+	dir := t.TempDir()
+	if _, err := tpm.Enrol(context.Background(), enrolCfg(p, fake.NewTPM(), dir)); err == nil || !strings.Contains(err.Error(), "other fingerprints") {
+		t.Fatalf("%v", err)
+	}
+	if _, serr := os.Stat(filepath.Join(dir, "machine.json")); serr == nil {
+		t.Fatal("no state may be kept for an untrusted enrolment")
+	}
+}
+
+func TestLoadChecksTheEKAndAKFingerprintsItSaved(t *testing.T) {
+	for _, field := range []string{"ek_sha256", "ak_sha256"} {
+		t.Run(field, func(t *testing.T) {
+			p := fake.NewPlatform(t, tok)
+			dev := fake.NewTPM()
+			dir := t.TempDir()
+			cfg := enrolCfg(p, dev, dir)
+			cfg.NoWait = true
+			m, err := tpm.Enrol(context.Background(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Close()
+			raw, _ := os.ReadFile(filepath.Join(dir, "machine.json"))
+			var st map[string]any
+			_ = json.Unmarshal(raw, &st)
+			st[field] = strings.Repeat("cd", 32)
+			raw, _ = json.Marshal(st)
+			_ = os.WriteFile(filepath.Join(dir, "machine.json"), raw, 0o600)
+			if _, err := tpm.LoadWith(dev, dir); !errors.Is(err, tpm.ErrWrongMachine) {
+				t.Fatalf("a changed %s must not load: %v", field, err)
+			}
+		})
+	}
+}
+
+// --- what the platform says is filtered ---
+
+func TestRefusalKeepsOnlyACodeAndReasonOfTheExpectedShape(t *testing.T) {
+	cases := []struct{ body, code, reason string }{
+		{`{"code":"EMACH003","reason":"token_used"}`, "EMACH003", "token_used"},
+		{`{"error":{"code":"EMACH004","reason":"ek_cert_missing"}}`, "EMACH004", "ek_cert_missing"},
+		{`{"code":"bad code with spaces","reason":"Bad Reason: tok-SECRET"}`, "", ""},
+		{`{"code":"` + strings.Repeat("A", 25) + `","reason":"` + strings.Repeat("a", 49) + `"}`, "", ""},
+		{`{"code":"E1","reason":"UPPER"}`, "E1", ""},
+		{`not json`, "", ""},
+	}
+	for _, c := range cases {
+		got := tpm.ParseRefusal(400, []byte(c.body))
+		if got.Code != c.code || got.Reason != c.reason {
+			t.Fatalf("%s: %+v", c.body, got)
+		}
+		if strings.Contains(got.Error(), "SECRET") {
+			t.Fatal("the platform's text reached the error")
+		}
+	}
+}
+
+func TestAPersonsReasonIsStrippedOfControlCharacters(t *testing.T) {
+	p := fake.NewPlatform(t, tok)
+	go func() {
+		for i := 0; i < 500; i++ {
+			for _, m := range p.Machines() {
+				p.Decide(m.ID, "refused", "no\x1b[31m red\r\nline")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	_, err := tpm.Enrol(context.Background(), enrolCfg(p, fake.NewTPM(), t.TempDir()))
+	var d *tpm.DecisionError
+	if !errors.As(err, &d) || d.Reason != "no[31m redline" {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestAnIncompleteChallengeIsRefused(t *testing.T) {
+	p := fake.NewPlatform(t, tok)
+	p.EmptyChallenge = true
+	if _, err := tpm.Enrol(context.Background(), enrolCfg(p, fake.NewTPM(), t.TempDir())); err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestQuoteRequestsOutsideTheTPMsRangeAreRefused(t *testing.T) {
+	for _, idx := range [][]int{{-1}, {24}} {
+		p := fake.NewPlatform(t, tok)
+		p.RequirePCRs = idx
+		if _, err := tpm.Enrol(context.Background(), enrolCfg(p, fake.NewTPM(), t.TempDir())); err == nil {
+			t.Fatalf("PCR %v must be refused", idx)
+		}
+	}
+	p := fake.NewPlatform(t, tok)
+	p.RequirePCRs = make([]int, 25)
+	if _, err := tpm.Enrol(context.Background(), enrolCfg(p, fake.NewTPM(), t.TempDir())); err == nil {
+		t.Fatal("25 PCRs must be refused")
+	}
+}
+
+func TestEnrolMakesALooseExistingDirectoryPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("modes are POSIX")
+	}
+	p := fake.NewPlatform(t, tok)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := enrolCfg(p, nil, dir)
+	cfg.Software, cfg.NoWait = true, true
+	m, err := tpm.Enrol(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	if info, _ := os.Stat(dir); info.Mode().Perm() != 0o700 {
+		t.Fatalf("mode %o", info.Mode().Perm())
+	}
+}

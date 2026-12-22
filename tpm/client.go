@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -47,8 +48,8 @@ type client struct {
 
 func newClient(issuer string, hc *http.Client) (*client, error) {
 	u, err := url.Parse(strings.TrimSpace(issuer))
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
-		return nil, errors.New("tpm: the issuer is the project's own address, for example https://acme.authfi.io")
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && !(u.Scheme == "http" && isLoopback(u.Hostname()))) {
+		return nil, errors.New("tpm: the issuer is the project's own https address, for example https://acme.authfi.io")
 	}
 	if hc == nil {
 		hc = &http.Client{Timeout: defaultHTTPTimeout}
@@ -130,3 +131,12 @@ func (e *unreachableError) Error() string {
 }
 
 func (e *unreachableError) Unwrap() error { return e.err }
+
+// isLoopback reports whether host is this machine, the one place a plain http address is allowed.
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
