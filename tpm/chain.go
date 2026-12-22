@@ -8,13 +8,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
+	"syscall"
 	"time"
 )
 
 const (
+	maxChainURLs     = 8
+	defaultChainAll  = 20 * time.Second
 	maxChainCerts    = 4
 	maxChainCertSize = 64 << 10
 	maxChainRedirect = 3
@@ -25,8 +30,44 @@ const (
 // is bounded and best effort: a certificate that cannot be fetched is skipped with a warning, and
 // the platform decides whether what was sent chains to a root it trusts.
 type chainFetcher struct {
-	timeout time.Duration
-	warn    func(string)
+	timeout      time.Duration
+	allowPrivate bool
+	warn         func(string)
+}
+
+// testAllowLoopback lets tests serve issuers from 127.0.0.1; nothing else sets it.
+var testAllowLoopback bool
+
+// blockedAddr reports whether a resolved address may not be dialled for an issuer certificate:
+// loopback, link-local (the cloud metadata address included), unspecified and multicast always;
+// private ranges unless allowPrivate.
+func blockedAddr(ip netip.Addr, allowPrivate bool) bool {
+	ip = ip.Unmap()
+	switch {
+	case ip.IsLoopback():
+		return !testAllowLoopback
+	case ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast(), ip.IsInterfaceLocalMulticast(), ip.IsMulticast(), ip.IsUnspecified():
+		return true
+	case ip == netip.MustParseAddr("fd00:ec2::254"), ip.Is4() && ip.As4()[0] == 0:
+		return true
+	case ip.IsPrivate(), netip.MustParsePrefix("100.64.0.0/10").Contains(ip):
+		return !allowPrivate
+	}
+	return false
+}
+
+// dialControl checks the address a connection is really being made to, after name resolution and
+// for every hop of a redirect.
+func (f chainFetcher) dialControl(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return errors.New("address not allowed")
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || blockedAddr(ip, f.allowPrivate) {
+		return errors.New("address not allowed")
+	}
+	return nil
 }
 
 func (f chainFetcher) note(format string, args ...any) {
@@ -43,9 +84,11 @@ func (f chainFetcher) collect(ctx context.Context, urls []string, have [][]byte)
 	for _, c := range chain {
 		seen[string(c)] = true
 	}
-	for len(chain) < maxChainCerts && len(urls) > 0 {
+	tried := 0
+	for len(chain) < maxChainCerts && len(urls) > 0 && tried < maxChainURLs && ctx.Err() == nil {
 		der, err := f.fetch(ctx, urls[0])
 		urls = urls[1:]
+		tried++
 		if err != nil {
 			f.note("tpm: an EK issuer certificate was not fetched (%v)", err)
 			continue
@@ -78,15 +121,17 @@ func (f chainFetcher) fetch(ctx context.Context, raw string) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) > maxChainRedirect {
-			return errors.New("too many redirects")
-		}
-		if req.URL.Host != via[0].URL.Host || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
-			return errors.New("redirect to another host")
-		}
-		return nil
-	}}
+	dialer := &net.Dialer{Timeout: wait, Control: f.dialControl}
+	client := &http.Client{Transport: &http.Transport{DialContext: dialer.DialContext, DisableKeepAlives: true, Proxy: nil},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) > maxChainRedirect {
+				return errors.New("too many redirects")
+			}
+			if req.URL.Host != via[0].URL.Host || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+				return errors.New("redirect to another host")
+			}
+			return nil
+		}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, errors.New("bad address")

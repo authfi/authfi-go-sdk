@@ -42,6 +42,12 @@ type EnrolConfig struct {
 	// NoChainFetch stops the client from fetching the EK certificate's issuers from their CA Issuers
 	// addresses. Otherwise it fetches up to four, http or https only, 5 s and 64 KiB each.
 	NoChainFetch bool
+	// AllowPrivateAIA lets the EK certificate's issuers be fetched from private addresses (RFC 1918,
+	// unique local), where a customer's internal PKI serves them. Loopback, link-local, unspecified
+	// and multicast addresses are never fetched.
+	AllowPrivateAIA bool
+	// ChainFetchTotal is the time for the whole chain fetch. Default: 20 s.
+	ChainFetchTotal time.Duration
 	// ChainFetchTimeout is the time for each fetch. Default: 5 s.
 	ChainFetchTimeout time.Duration
 	// OnWarning receives notes about what could not be done, never a secret or a query string.
@@ -288,6 +294,12 @@ func ekChain(ctx context.Context, ek EK, cfg EnrolConfig) ([][]byte, error) {
 	if len(ek.Cert) == 0 || cfg.NoChainFetch || len(ek.IssuerURLs) == 0 {
 		return chain, nil
 	}
-	f := chainFetcher{timeout: cfg.ChainFetchTimeout, warn: cfg.OnWarning}
+	total := cfg.ChainFetchTotal
+	if total <= 0 {
+		total = defaultChainAll
+	}
+	ctx, cancel := context.WithTimeout(ctx, total)
+	defer cancel()
+	f := chainFetcher{timeout: cfg.ChainFetchTimeout, allowPrivate: cfg.AllowPrivateAIA, warn: cfg.OnWarning}
 	return f.collect(ctx, ek.IssuerURLs, chain), nil
 }

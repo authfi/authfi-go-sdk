@@ -59,8 +59,11 @@ In your own program: `go get github.com/authfi/authfi-go-sdk/tpm`.
 
 A physical TPM's endorsement key certificate usually needs its intermediate certificates to reach a vendor root. The
 command fetches them from the certificate's CA Issuers addresses (at most four certificates, http or https, 5 seconds
-and 64 KiB each, no redirect to another host) and sends them with the enrolment; only the address without its query is
-ever shown. On a host with no outbound access give them yourself with `--ek-chain-file intermediates.pem`
+and 64 KiB each, eight addresses and 20 seconds in all, no redirect to another host) and sends them with the
+enrolment; only the address without its query is ever shown. The address a connection is really made to is checked:
+loopback, link-local, unspecified and multicast addresses are never fetched, and private addresses (RFC 1918, unique
+local) are fetched only with `--allow-private-aia` (`EnrolConfig.AllowPrivateAIA`), for an internal PKI that serves its
+intermediates from inside the network. On a host with no outbound access give them yourself with `--ek-chain-file intermediates.pem`
 (`--no-chain-fetch` turns fetching off).
 
 The blobs are saved in `/var/lib/authfi/tpm` on Linux and `%ProgramData%\AuthFI\tpm` on Windows (change it with

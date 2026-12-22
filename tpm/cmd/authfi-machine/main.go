@@ -98,6 +98,7 @@ func cmdEnrol(ctx context.Context, args []string, e env) error {
 	poll := fs.Duration("poll", 5*time.Second, "how often to ask for the decision")
 	replay := fs.Bool("test-replay", false, "verification aid: resend the same finish request once and print only the refusal")
 	chainFile := fs.String("ek-chain-file", "", "PEM file of the EK certificate's intermediates, for a host with no outbound access")
+	allowPrivate := fs.Bool("allow-private-aia", false, "fetch the EK certificate's issuers from private addresses (an internal PKI)")
 	noFetch := fs.Bool("no-chain-fetch", false, "do not fetch the EK certificate's issuers from their CA Issuers addresses")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -107,7 +108,7 @@ func cmdEnrol(ctx context.Context, args []string, e env) error {
 		return err
 	}
 	cfg := tpm.EnrolConfig{Issuer: *issuer, Token: token, StatePath: *state, Hostname: *hostname, Software: *software,
-		NoWait: *noWait, PollInterval: *poll, EKChainFile: *chainFile, NoChainFetch: *noFetch,
+		NoWait: *noWait, PollInterval: *poll, EKChainFile: *chainFile, NoChainFetch: *noFetch, AllowPrivateAIA: *allowPrivate,
 		OnWarning: func(s string) { fmt.Fprintln(e.stderr, s) }}
 	if !*software {
 		dev, err := e.open()

@@ -23,6 +23,13 @@ import (
 	"github.com/authfi/authfi-go-sdk/tpm/internal/fake"
 )
 
+func TestMain(m *testing.M) {
+	restore := tpm.AllowLoopbackForTests(true) // the fakes below listen on 127.0.0.1
+	code := m.Run()
+	restore()
+	os.Exit(code)
+}
+
 type pkiCert struct {
 	der []byte
 	key *ecdsa.PrivateKey
@@ -244,5 +251,114 @@ func TestAtMostFourCertificatesAreCollectedAndALoopEnds(t *testing.T) {
 	loopDER = issue(t, "loop", issue(t, "root2", nil, ""), self).der
 	if chain, _ := fetchCase(t, self, nil); len(chain) != 1 {
 		t.Fatalf("a certificate that names itself is taken once, got %d", len(chain))
+	}
+}
+
+// --- where an issuer may be fetched from ---
+
+func TestAddressPolicy(t *testing.T) {
+	always := []string{"127.0.0.1", "::1", "169.254.169.254", "0.0.0.0", "::", "224.0.0.1", "ff02::1", "fe80::1", "fd00:ec2::254", "::ffff:127.0.0.1", "0.1.2.3"}
+	private := []string{"10.0.0.1", "192.168.1.1", "172.16.0.1", "172.31.255.255", "fd12::1", "100.64.0.1"}
+	public := []string{"8.8.8.8", "2001:4860:4860::8888", "172.32.0.1"}
+	restore := tpm.AllowLoopbackForTests(false)
+	defer restore()
+	for _, ip := range always {
+		if !tpm.BlockedChainAddr(ip, false) || !tpm.BlockedChainAddr(ip, true) {
+			t.Errorf("%s is never fetched", ip)
+		}
+	}
+	for _, ip := range private {
+		if !tpm.BlockedChainAddr(ip, false) || tpm.BlockedChainAddr(ip, true) {
+			t.Errorf("%s is fetched only with AllowPrivateAIA", ip)
+		}
+	}
+	for _, ip := range public {
+		if tpm.BlockedChainAddr(ip, false) {
+			t.Errorf("%s is public", ip)
+		}
+	}
+}
+
+func TestLoopbackIsNeverDialledEvenByName(t *testing.T) {
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { atomic.AddInt32(&hits, 1) }))
+	defer srv.Close()
+	restore := tpm.AllowLoopbackForTests(false)
+	defer restore()
+	port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+	for _, host := range []string{"127.0.0.1", "localhost", "[::1]"} {
+		chain, warns := fetchCase(t, "http://"+host+":"+port+"/x", func(c *tpm.EnrolConfig) { c.AllowPrivateAIA = true })
+		if len(chain) != 0 || hits != 0 || len(warns) != 1 {
+			t.Fatalf("%s: chain %d hits %d warnings %v: the connection must be refused at dial time", host, len(chain), hits, warns)
+		}
+	}
+}
+
+func TestRedirectCountIsBounded(t *testing.T) {
+	root := issue(t, "root", nil, "")
+	inter := issue(t, "inter", root, "")
+	mux := http.NewServeMux()
+	for i := 0; i < 5; i++ {
+		i := i
+		mux.HandleFunc("/r"+string(rune('0'+i)), func(w http.ResponseWriter, r *http.Request) {
+			if i == 4 {
+				w.Write(inter.der)
+				return
+			}
+			http.Redirect(w, r, "/r"+string(rune('0'+i+1)), http.StatusFound)
+		})
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	if chain, _ := fetchCase(t, srv.URL+"/r1", nil); len(chain) != 1 { // r1 -> r2 -> r3 -> r4: three redirects
+		t.Fatalf("three redirects are followed, got %d certificates", len(chain))
+	}
+	if chain, warns := fetchCase(t, srv.URL+"/r0", nil); len(chain) != 0 || len(warns) != 1 { // four redirects
+		t.Fatalf("a fourth redirect is refused: %d %v", len(chain), warns)
+	}
+}
+
+func TestAtMostEightAddressesAreTried(t *testing.T) {
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { atomic.AddInt32(&hits, 1); http.NotFound(w, r) }))
+	defer srv.Close()
+	dev := fake.NewTPM()
+	dev.Cert = []byte("leaf")
+	for i := 0; i < 20; i++ {
+		dev.IssuerURLs = append(dev.IssuerURLs, srv.URL+"/n"+string(rune('a'+i)))
+	}
+	if _, _, err := enrolWithEK(t, dev, nil); err != nil {
+		t.Fatal(err)
+	}
+	if hits != 8 {
+		t.Fatalf("%d addresses were tried, the bound is 8", hits)
+	}
+}
+
+func TestTheWholeChainFetchHasOneDeadline(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+	dev := fake.NewTPM()
+	dev.Cert = []byte("leaf")
+	for i := 0; i < 8; i++ {
+		dev.IssuerURLs = append(dev.IssuerURLs, srv.URL+"/s"+string(rune('a'+i)))
+	}
+	start := time.Now()
+	if _, _, err := enrolWithEK(t, dev, func(c *tpm.EnrolConfig) { c.ChainFetchTimeout, c.ChainFetchTotal = 5*time.Second, 400*time.Millisecond }); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("the chain fetch took %v with a 400 ms deadline", time.Since(start))
+	}
+}
+
+func TestNonHTTPAddressesAreNamedAsSuch(t *testing.T) {
+	for _, u := range []string{"ftp://example.com/x", "file:///etc/passwd"} {
+		_, warns := fetchCase(t, u, nil)
+		if len(warns) != 1 || !strings.Contains(warns[0], "not an http or https address") {
+			t.Fatalf("%s: %v", u, warns)
+		}
 	}
 }
