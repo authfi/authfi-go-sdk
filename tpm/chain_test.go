@@ -23,9 +23,16 @@ import (
 	"github.com/authfi/authfi-go-sdk/tpm/internal/fake"
 )
 
+var proxyHits int32
+
 func TestMain(m *testing.M) {
 	restore := tpm.AllowLoopbackForTests(true) // the fakes below listen on 127.0.0.1
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { atomic.AddInt32(&proxyHits, 1) }))
+	for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"} {
+		os.Setenv(k, proxy.URL)
+	}
 	code := m.Run()
+	proxy.Close()
 	restore()
 	os.Exit(code)
 }
@@ -257,7 +264,7 @@ func TestAtMostFourCertificatesAreCollectedAndALoopEnds(t *testing.T) {
 // --- where an issuer may be fetched from ---
 
 func TestAddressPolicy(t *testing.T) {
-	always := []string{"127.0.0.1", "::1", "169.254.169.254", "0.0.0.0", "::", "224.0.0.1", "ff02::1", "fe80::1", "fd00:ec2::254", "::ffff:127.0.0.1", "0.1.2.3"}
+	always := []string{"168.63.129.16", "100.100.100.200", "64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "64:ff9b:1::1", "64:ff9b:1:ffff::1", "2002:a9fe:a9fe::1", "2001:0:4136:e378::1", "192.0.0.192", "127.0.0.1", "::1", "169.254.169.254", "0.0.0.0", "::", "224.0.0.1", "ff02::1", "fe80::1", "fd00:ec2::254", "::ffff:127.0.0.1", "0.1.2.3"}
 	private := []string{"10.0.0.1", "192.168.1.1", "172.16.0.1", "172.31.255.255", "fd12::1", "100.64.0.1"}
 	public := []string{"8.8.8.8", "2001:4860:4860::8888", "172.32.0.1"}
 	restore := tpm.AllowLoopbackForTests(false)
@@ -360,5 +367,39 @@ func TestNonHTTPAddressesAreNamedAsSuch(t *testing.T) {
 		if len(warns) != 1 || !strings.Contains(warns[0], "not an http or https address") {
 			t.Fatalf("%s: %v", u, warns)
 		}
+	}
+}
+
+func TestAllowPrivateAIAIsWiredThroughTheConfig(t *testing.T) {
+	root := issue(t, "root", nil, "")
+	inter := issue(t, "inter", root, "")
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { atomic.AddInt32(&hits, 1); w.Write(inter.der) }))
+	defer srv.Close()
+	restoreLoop := tpm.AllowLoopbackForTests(false)
+	defer restoreLoop()
+	restore := tpm.ViewChainAddrAs(func(string) string { return "10.1.2.3" }) // the issuer is on a private address
+	defer restore()
+	chain, warns := fetchCase(t, srv.URL+"/i.cer", nil)
+	if len(chain) != 0 || hits != 0 || len(warns) != 1 {
+		t.Fatalf("a private address is refused by default: %d %d %v", len(chain), hits, warns)
+	}
+	chain, warns = fetchCase(t, srv.URL+"/i.cer", func(c *tpm.EnrolConfig) { c.AllowPrivateAIA = true })
+	if len(chain) != 1 || hits != 1 || len(warns) != 0 {
+		t.Fatalf("AllowPrivateAIA fetches it: %d %d %v", len(chain), hits, warns)
+	}
+	restore2 := tpm.ViewChainAddrAs(func(string) string { return "169.254.169.254" })
+	defer restore2()
+	if chain, _ := fetchCase(t, srv.URL+"/i.cer", func(c *tpm.EnrolConfig) { c.AllowPrivateAIA = true }); len(chain) != 0 || hits != 1 {
+		t.Fatal("the metadata address is never fetched, even with AllowPrivateAIA")
+	}
+}
+
+func TestTheChainFetcherIgnoresTheProxyEnvironment(t *testing.T) {
+	before := atomic.LoadInt32(&proxyHits)
+	// .invalid never resolves: a direct fetch fails, a fetch through the proxy would reach it
+	_, warns := fetchCase(t, "http://issuer.invalid:8080/x.cer", nil)
+	if len(warns) != 1 || atomic.LoadInt32(&proxyHits) != before {
+		t.Fatalf("the fetch went through a proxy: %v hits %d", warns, atomic.LoadInt32(&proxyHits)-before)
 	}
 }

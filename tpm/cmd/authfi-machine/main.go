@@ -32,9 +32,6 @@ commands:
   status           ask the platform for the machine's state
   fingerprints     print the EK, AK and key fingerprints the approver compares
   attest-and-call  attest as an agent with the TPM key, call a URL, print the status line and claims
-
-enrol and attest-and-call take --test-replay, a verification aid: after a request is accepted the same request
-is sent once more and only the platform's refusal is printed. Nothing is kept.
 `
 
 // env is everything the command takes from outside, so a test can supply it.
@@ -96,7 +93,7 @@ func cmdEnrol(ctx context.Context, args []string, e env) error {
 	noWait := fs.Bool("no-wait", false, "return once the request is pending")
 	hostname := fs.String("hostname", "", "the name shown to the approver (default: this host's)")
 	poll := fs.Duration("poll", 5*time.Second, "how often to ask for the decision")
-	replay := fs.Bool("test-replay", false, "verification aid: resend the same finish request once and print only the refusal")
+	replay := replayFlag(fs, "finish")
 	chainFile := fs.String("ek-chain-file", "", "PEM file of the EK certificate's intermediates, for a host with no outbound access")
 	allowPrivate := fs.Bool("allow-private-aia", false, "fetch the EK certificate's issuers from private addresses (an internal PKI)")
 	noFetch := fs.Bool("no-chain-fetch", false, "do not fetch the EK certificate's issuers from their CA Issuers addresses")
@@ -118,7 +115,7 @@ func cmdEnrol(ctx context.Context, args []string, e env) error {
 		cfg.Device = dev
 	}
 	if *replay {
-		cfg.ReplayFinish = func(result string) { fmt.Fprintln(e.stdout, "replay of finish:", result) }
+		enableFinishReplay(e.stdout)
 	}
 	cfg.OnPending = func(fp tpm.Fingerprints) {
 		fmt.Fprintln(e.stdout, "The request is pending. A person approves it in the console after comparing:")
@@ -199,7 +196,7 @@ func cmdAttest(ctx context.Context, args []string, e env) error {
 	version := fs.Int("config-version", 0, "the approved configuration version")
 	digest := fs.String("config-digest", "", "the approved configuration digest (sha256:...)")
 	observe := fs.Bool("observe", false, "ask to be observed instead of naming a configuration")
-	replay := fs.Bool("test-replay", false, "verification aid: resend the same attest request once and print only the refusal")
+	replay := replayFlag(fs, "attest")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -226,7 +223,7 @@ func cmdAttest(ctx context.Context, args []string, e env) error {
 	}
 	opts := []agent.Option{agent.WithInstanceKey(m.Key())}
 	if *replay {
-		opts = append(opts, agent.WithHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: &replayTransport{out: e.stdout}}))
+		opts = append(opts, replayOption(e.stdout))
 	}
 	a, err := agent.NewInstance(*issuer, *agentID, ev, cfg, opts...)
 	if err != nil {

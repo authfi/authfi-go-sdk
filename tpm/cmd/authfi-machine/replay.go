@@ -1,13 +1,18 @@
+//go:build tpmreplay
+
 package main
 
 import (
 	"bytes"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/authfi/authfi-go-sdk/agent"
 	"github.com/authfi/authfi-go-sdk/tpm"
 )
 
@@ -53,4 +58,19 @@ func (t *replayTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		fmt.Fprintf(t.out, "replay of attest: refused %s %s\n", re.Code, re.Reason)
 	})
 	return resp, nil
+}
+
+// replayFlag adds --test-replay, a verification aid built in only with the tpmreplay tag: after
+// the platform accepts the request the same request is sent once more and only the refusal is
+// printed. Nothing is kept.
+func replayFlag(fs *flag.FlagSet, what string) *bool {
+	return fs.Bool("test-replay", false, "verification aid: resend the same "+what+" request once and print only the refusal")
+}
+
+func enableFinishReplay(out io.Writer) {
+	tpm.SetFinishReplay(func(result string) { fmt.Fprintln(out, "replay of finish:", result) })
+}
+
+func replayOption(out io.Writer) agent.Option {
+	return agent.WithHTTPClient(&http.Client{Timeout: 30 * time.Second, Transport: &replayTransport{out: out}})
 }

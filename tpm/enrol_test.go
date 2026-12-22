@@ -10,10 +10,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -713,5 +715,60 @@ func TestEnrolMakesALooseExistingDirectoryPrivate(t *testing.T) {
 	m.Close()
 	if info, _ := os.Stat(dir); info.Mode().Perm() != 0o700 {
 		t.Fatalf("mode %o", info.Mode().Perm())
+	}
+}
+
+func TestTheEnrolmentClientNeverFollowsARedirect(t *testing.T) {
+	var landed int32
+	var body []byte
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&landed, 1)
+		body, _ = io.ReadAll(r.Body)
+	}))
+	defer other.Close()
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect, http.StatusFound} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, other.URL+"/steal", status)
+		}))
+		cfg := tpm.EnrolConfig{Issuer: srv.URL, Token: tok, StatePath: t.TempDir(), Software: true}
+		_, err := tpm.Enrol(context.Background(), cfg)
+		srv.Close()
+		if err == nil || strings.Contains(err.Error(), tok) {
+			t.Fatalf("%d: a redirect must stop the enrolment: %v", status, err)
+		}
+		cfg.HTTPClient = &http.Client{} // a supplied client is held to the same rule
+		cfg.StatePath = t.TempDir()
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL+"/steal", status) }))
+		_, err = tpm.Enrol(context.Background(), cfg)
+		srv.Close()
+		if err == nil {
+			t.Fatalf("%d: a supplied client must not follow it either", status)
+		}
+	}
+	if landed != 0 || len(body) != 0 {
+		t.Fatalf("the redirect target was reached %d times with a body of %d bytes", landed, len(body))
+	}
+}
+
+type countingTransport struct{ n *int32 }
+
+func (c countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	atomic.AddInt32(c.n, 1)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestASuppliedHTTPClientIsStillUsed(t *testing.T) {
+	var used int32
+	p := fake.NewPlatform(t, tok)
+	cfg := enrolCfg(p, nil, t.TempDir())
+	cfg.Software, cfg.NoWait = true, true
+	cfg.HTTPClient = &http.Client{Transport: countingTransport{&used}}
+	m, err := tpm.Enrol(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	if used != 2 {
+		t.Fatalf("the supplied client made %d requests, want begin and finish", used)
 	}
 }

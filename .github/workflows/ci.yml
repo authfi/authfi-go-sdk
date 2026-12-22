@@ -49,6 +49,12 @@ jobs:
         run: go vet ./...
       - name: test
         run: go test -race -count=1 -cover ./...
+      - name: verification aid build (tpmreplay tag)
+        run: go test -tags tpmreplay -race -count=1 ./...
+      - name: a normal build has no replay aid
+        run: |
+          go build -o "$RUNNER_TEMP/authfi-machine" ./cmd/authfi-machine
+          if grep -a -q -e test-replay -e SetFinishReplay "$RUNNER_TEMP/authfi-machine"; then echo "::error::the replay aid is in a normal build"; exit 1; fi
       - name: cross-compile authfi-machine without cgo
         run: |
           for target in linux/amd64 windows/amd64; do

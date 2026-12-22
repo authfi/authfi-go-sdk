@@ -30,10 +30,6 @@ type EnrolConfig struct {
 	// OnPending is called with the fingerprints once the platform has the request, so they can be
 	// shown to the person who approves it.
 	OnPending func(Fingerprints)
-	// ReplayFinish, when set, resends the same finish request once after it succeeded and passes
-	// the platform's answer (a refusal code and reason, or "accepted") to it. A verification aid:
-	// nothing is kept.
-	ReplayFinish func(result string)
 	// EKChain are intermediate certificates (DER) between the EK certificate and its root, sent
 	// with the enrolment. For a network with no outbound access.
 	EKChain [][]byte
@@ -152,7 +148,7 @@ func (m *Machine) enrolTPM(ctx context.Context, c *client, cfg EnrolConfig) erro
 	if err := c.post(ctx, "finish", http.StatusCreated, fin, &f); err != nil {
 		return err
 	}
-	replayFinish(ctx, c, cfg, fin)
+	replayFinish(ctx, c, fin)
 	if err := m.record(f, modeTPM, cfg, Fingerprint(ek.Public), Fingerprint(akParams.Public)); err != nil {
 		return err
 	}
@@ -217,7 +213,7 @@ func (m *Machine) enrolSoftware(ctx context.Context, c *client, cfg EnrolConfig)
 	if err := c.post(ctx, "finish", http.StatusCreated, sfin, &f); err != nil {
 		return err
 	}
-	replayFinish(ctx, c, cfg, sfin)
+	replayFinish(ctx, c, sfin)
 	if err := m.record(f, modeSoftware, cfg, "", ""); err != nil {
 		return err
 	}
@@ -259,24 +255,6 @@ func (m *Machine) persist(f finishReply, blobs map[string][]byte) error {
 		return err
 	}
 	return saveState(m.dir, m.st)
-}
-
-// replayFinish resends a finish request that was accepted and reports how the platform answers.
-func replayFinish(ctx context.Context, c *client, cfg EnrolConfig, fin finishRequest) {
-	if cfg.ReplayFinish == nil {
-		return
-	}
-	var again finishReply
-	err := c.post(ctx, "finish", http.StatusCreated, fin, &again)
-	var re *RefusedError
-	switch {
-	case err == nil:
-		cfg.ReplayFinish("accepted")
-	case errors.As(err, &re):
-		cfg.ReplayFinish(fmt.Sprintf("refused %s %s", re.Code, re.Reason))
-	default:
-		cfg.ReplayFinish("not answered")
-	}
 }
 
 // ekChain is the intermediates to send: those the device knows, those given, and those the EK

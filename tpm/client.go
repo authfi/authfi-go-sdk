@@ -54,7 +54,13 @@ func newClient(issuer string, hc *http.Client) (*client, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: defaultHTTPTimeout}
 	}
-	return &client{base: u.Scheme + "://" + u.Host, http: hc}, nil
+	// A redirect would carry the enrolment token or status secret to wherever it points: refuse
+	// every one, whatever client was supplied.
+	own := *hc
+	own.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errors.New("the platform answered a redirect")
+	}
+	return &client{base: u.Scheme + "://" + u.Host, http: &own}, nil
 }
 
 func (c *client) post(ctx context.Context, step string, status int, in, out any) error {

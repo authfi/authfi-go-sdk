@@ -38,6 +38,32 @@ type chainFetcher struct {
 // testAllowLoopback lets tests serve issuers from 127.0.0.1; nothing else sets it.
 var testAllowLoopback bool
 
+// alwaysBlocked are addresses that reach a cloud's metadata or wire service, or embed another
+// address (NAT64, 6to4, Teredo) so that a blocked one could be reached through them.
+var alwaysBlocked = []netip.Prefix{
+	netip.MustParsePrefix("169.254.169.254/32"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+	netip.MustParsePrefix("100.100.100.200/32"),
+	netip.MustParsePrefix("192.0.0.192/32"),
+	netip.MustParsePrefix("fd00:ec2::254/128"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("2001::/32"),
+}
+
+func inAny(ip netip.Addr, prefixes []netip.Prefix) bool {
+	for _, p := range prefixes {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// testViewAddr lets a test present the address a connection really goes to as another one.
+var testViewAddr func(netip.Addr) netip.Addr
+
 // blockedAddr reports whether a resolved address may not be dialled for an issuer certificate:
 // loopback, link-local (the cloud metadata address included), unspecified and multicast always;
 // private ranges unless allowPrivate.
@@ -48,7 +74,9 @@ func blockedAddr(ip netip.Addr, allowPrivate bool) bool {
 		return !testAllowLoopback
 	case ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast(), ip.IsInterfaceLocalMulticast(), ip.IsMulticast(), ip.IsUnspecified():
 		return true
-	case ip == netip.MustParseAddr("fd00:ec2::254"), ip.Is4() && ip.As4()[0] == 0:
+	case ip.Is4() && ip.As4()[0] == 0:
+		return true
+	case inAny(ip, alwaysBlocked):
 		return true
 	case ip.IsPrivate(), netip.MustParsePrefix("100.64.0.0/10").Contains(ip):
 		return !allowPrivate
@@ -64,6 +92,9 @@ func (f chainFetcher) dialControl(_, address string, _ syscall.RawConn) error {
 		return errors.New("address not allowed")
 	}
 	ip, err := netip.ParseAddr(host)
+	if err == nil && testViewAddr != nil {
+		ip = testViewAddr(ip)
+	}
 	if err != nil || blockedAddr(ip, f.allowPrivate) {
 		return errors.New("address not allowed")
 	}
