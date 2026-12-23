@@ -316,10 +316,10 @@ func TestAStoppedPersonKeepsTheHeldTokenThenGetsATypedErrorWithNoRetry(t *testin
 func TestOnlyAnEndedSignInIsFinal(t *testing.T) {
 	for said, ended := range map[string]bool{
 		"EIDENTITY018: the sign-in behind subject_token has ended; the person must sign in again": true,
-		"subject_token verification failed":                 false,
+		"subject_token verification failed":                      false,
 		"subject_token is about to expire; ask with a newer one": false,
-		"consent to this application was withdrawn":         false,
-		"actor_token verification failed":                   false,
+		"consent to this application was withdrawn":              false,
+		"actor_token verification failed":                        false,
 	} {
 		err := signInEnded(&TokenError{Code: CodeInvalidGrant, Description: said})
 		if errors.Is(err, ErrSignInEnded) != ended {
