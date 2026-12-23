@@ -41,9 +41,10 @@ type platform struct {
 	// scripts and recordings
 	forms                 []url.Values // every token-endpoint form, in order
 	backchannel           []url.Values
-	mintStatus            []int    // statuses to answer the next mints with, before succeeding
-	cibaAnswers           []string // pending, slow_down, 429, denied, expired, ok
-	cibaDefault           string   // the answer once cibaAnswers runs out; default ok
+	mintStatus            []int                     // statuses to answer the next mints with, before succeeding
+	tokenAnswer           func(http.ResponseWriter) // when set, answers every token request
+	cibaAnswers           []string                  // pending, slow_down, 429, denied, expired, ok
+	cibaDefault           string                    // the answer once cibaAnswers runs out; default ok
 	expiresIn             int
 	approvalBody          string
 	approvalCode          int
@@ -277,6 +278,11 @@ func (p *platform) token(w http.ResponseWriter, r *http.Request) {
 	form := r.PostForm
 	p.mu.Lock()
 	p.forms = append(p.forms, form)
+	if answer := p.tokenAnswer; answer != nil {
+		p.mu.Unlock()
+		answer(w)
+		return
+	}
 	if len(p.mintStatus) > 0 && form.Get("grant_type") == grantClientCreds {
 		st := p.mintStatus[0]
 		p.mintStatus = p.mintStatus[1:]
