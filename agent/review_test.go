@@ -264,6 +264,69 @@ func TestDelegatedTokenRenewalIsKept(t *testing.T) {
 	}
 }
 
+func TestARenewedTokenThatEndsSoonIsUsedUntilItExpires(t *testing.T) {
+	now := time.Now()
+	clock := func() time.Time { return now }
+	renewals := 0
+	old := Token{secret: authfi.NewSecret("old"), Expiry: now.Add(30 * time.Second)}
+	d := newDelegated(old, ViaExchange, func(context.Context) (Token, error) {
+		renewals++
+		return Token{secret: authfi.NewSecret("short"), Expiry: old.Expiry}, nil
+	}, clock)
+	for i := 0; i < 3; i++ {
+		if tok, err := d.Token(context.Background()); err != nil || tok.Reveal() != "short" {
+			t.Fatal(tok, err)
+		}
+		now = now.Add(5 * time.Second)
+	}
+	if renewals != 1 {
+		t.Fatalf("one exchange for the held token, got %d", renewals)
+	}
+	now = old.Expiry
+	_, _ = d.Token(context.Background())
+	if renewals != 2 {
+		t.Fatalf("an expired token is exchanged again, got %d", renewals)
+	}
+}
+
+func TestAStoppedPersonKeepsTheHeldTokenThenGetsATypedErrorWithNoRetry(t *testing.T) {
+	now := time.Now()
+	renewals := 0
+	old := Token{secret: authfi.NewSecret("old"), Expiry: now.Add(30 * time.Second)}
+	d := newDelegated(old, ViaExchange, func(context.Context) (Token, error) {
+		renewals++
+		return Token{}, signInEnded(&TokenError{Code: CodeInvalidGrant, Description: "subject_token verification failed"})
+	}, func() time.Time { return now })
+	for i := 0; i < 2; i++ {
+		if tok, err := d.Token(context.Background()); err != nil || tok.Reveal() != "old" {
+			t.Fatal(tok, err)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		now = now.Add(time.Hour)
+		if _, err := d.Token(context.Background()); !errors.Is(err, ErrSignInEnded) {
+			t.Fatal(err)
+		}
+	}
+	if renewals != 1 {
+		t.Fatalf("a refused subject token is not sent again, sent %d times", renewals)
+	}
+}
+
+func TestOnlyARefusalOfThePersonsTokenIsSignInEnded(t *testing.T) {
+	k := keyFor(t, EdDSA)
+	p := newPlatform(t, k)
+	_, err := p.agent(k).Exchange(context.Background(), authfi.NewSecret("expired-subject"), nil, "")
+	var te *TokenError
+	if !errors.As(err, &te) || te.Code != CodeInvalidGrant || !errors.Is(err, ErrSignInEnded) {
+		t.Fatal(err)
+	}
+	actor := signInEnded(&TokenError{Code: CodeInvalidGrant, Description: "actor_token verification failed"})
+	if errors.Is(actor, ErrSignInEnded) {
+		t.Fatal("a refused actor token says nothing of the person")
+	}
+}
+
 func TestAZeroDelegatedTokenIsAnErrorNotAPanic(t *testing.T) {
 	var d DelegatedToken
 	if _, err := d.Token(context.Background()); err == nil {
