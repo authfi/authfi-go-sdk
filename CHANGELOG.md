@@ -6,6 +6,13 @@ github.com/authfi/authfi-go-sdk@v0.2.0`).
 
 ## Unreleased
 
+### Sign-in
+
+- A 400 that refuses the client (`invalid_client`, `unauthorized_client`, `access_denied`, `config_not_approved`) is
+  held like a 401 or 403: no request is sent until the next attempt is due.
+- A held refusal says that it is held, and for a 401, 403 or such a 400 that a person has to act.
+- A 503 with `Retry-After` is not asked again before it, up to the backoff cap.
+
 ### Added
 
 - A request stopped by the network in front of AuthFi says so, with the reference to quote.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -202,5 +204,56 @@ func TestARefusedTokenRequestIsNotSentAgainInsideTheBackoff(t *testing.T) {
 	tokenOnce(a)
 	if n := len(p.tokenForms(grantClientCreds)); n != 2 {
 		t.Fatalf("%d token requests after the wait", n)
+	}
+}
+
+// answerToken makes the token endpoint answer status and code, with retryAfter when it is set.
+func answerToken(p *platform, status int, code, retryAfter string) {
+	p.tokenAnswer = func(w http.ResponseWriter) {
+		if retryAfter != "" {
+			w.Header().Set("Retry-After", retryAfter)
+		}
+		writeJSONTest(w, status, map[string]string{"error": code})
+	}
+}
+
+func TestA400ThatRefusesTheClientIsHeldAndSaysAPersonHasToAct(t *testing.T) {
+	for _, code := range []string{"invalid_client", "unauthorized_client", "access_denied"} {
+		t.Run(code, func(t *testing.T) {
+			k := keyFor(t, EdDSA)
+			p := newPlatform(t, k)
+			answerToken(p, 400, code, "")
+			a := p.agent(k)
+			topOfJitter(a)
+			tokenOnce(a)
+			for i := 0; i < 10; i++ {
+				p.advance(300 * time.Millisecond)
+				te := tokenOnce(a)
+				if te == nil || te.Code != code || !strings.Contains(te.Description, "a person has to act") {
+					t.Fatalf("held: %+v", te)
+				}
+			}
+			if n := len(p.tokenForms(grantClientCreds)); n != 1 {
+				t.Fatalf("%d token requests inside the backoff", n)
+			}
+		})
+	}
+}
+
+func TestA503WithRetryAfterIsNotAskedAgainBeforeIt(t *testing.T) {
+	k := keyFor(t, EdDSA)
+	p := newPlatform(t, k)
+	answerToken(p, 503, "temporarily_unavailable", "120")
+	a := p.agent(k)
+	tokenOnce(a)
+	p.advance(119 * time.Second)
+	tokenOnce(a)
+	if n := len(p.tokenForms(grantClientCreds)); n != 1 {
+		t.Fatalf("%d token requests inside Retry-After", n)
+	}
+	p.advance(2 * time.Second)
+	tokenOnce(a)
+	if n := len(p.tokenForms(grantClientCreds)); n != 2 {
+		t.Fatalf("%d token requests after Retry-After", n)
 	}
 }

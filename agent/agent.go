@@ -384,7 +384,10 @@ func (a *Agent) Token(ctx context.Context) (Token, error) {
 			return held, nil
 		}
 		var te *TokenError
-		if errors.As(err, &te) && isRefusalStatus(te.Status) {
+		if errors.As(err, &te) && te.Status == http.StatusServiceUnavailable && te.RetryAfter > 0 {
+			a.refusal.unavailable(te, a.now())
+		}
+		if errors.As(err, &te) && isRefusal(te) {
 			wait, quiet := a.refusal.refused(te, a.now())
 			if a.log != nil && (a.refusal.consecutive == 1 || quiet) {
 				a.log.Warn("agent: refused; backing off", "agent", a.id, "status", te.Status, "code", te.Code,
@@ -425,7 +428,11 @@ func (a *Agent) stillValid(err error) (Token, bool) {
 	if te.Code != "unreachable" && te.Code != codeEvidenceNotRotated && te.Status < 500 {
 		return Token{}, false
 	}
-	a.renewAt = a.now().Add(graceRetry)
+	grace := graceRetry
+	if te.RetryAfter > grace {
+		grace = te.RetryAfter
+	}
+	a.renewAt = a.now().Add(grace)
 	if a.renewAt.After(a.cached.Expiry) {
 		a.renewAt = a.cached.Expiry
 	}
@@ -467,7 +474,8 @@ func (a *Agent) mint(ctx context.Context) (Token, error) {
 			last = &TokenError{Code: "unreachable", Description: authfi.Scrub(err.Error(), assertion.Reveal()), Err: err}
 			continue
 		}
-		if r.status == 502 || r.status == 503 || r.status == 504 {
+		// A gateway error is tried again at once, unless the answer says when to come back.
+		if (r.status == 502 || r.status == 503 || r.status == 504) && r.retryAfter == 0 {
 			last = tokenFailure(r.status, r.body, assertion.Reveal())
 			continue
 		}
