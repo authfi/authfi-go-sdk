@@ -4,7 +4,7 @@ All notable changes to this module. It follows [Semantic Versioning](https://sem
 version may break, but only with an entry here. The module is versioned by git tag (`go get
 github.com/authfi/authfi-go-sdk@v0.3.0`).
 
-## 0.3.0
+## 0.3.0 - 2026-12-24
 
 ### Added
 
