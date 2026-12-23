@@ -93,7 +93,7 @@ func DPoPTransport(src oauth2.TokenSource, key *Key, base http.RoundTripper, sen
 		return nil, err
 	}
 	t := rt.(*transport)
-	t.dpop, t.nonces = key, &nonces{}
+	t.dpop = key
 	return t, nil
 }
 

@@ -21,12 +21,14 @@ type transport struct {
 	src     oauth2.TokenSource
 	base    http.RoundTripper
 	origins map[string]bool
-	dpop    *Key    // when set, tokens go as DPoP with a proof of this key
-	nonces  *nonces // the nonces resources asked for, with dpop
+	dpop    *Key    // when set (DPoPTransport), every token goes as DPoP with a proof of this key
+	nonces  *nonces // the nonces resources asked for
 }
 
-// Transport returns an http.RoundTripper that puts the current token of src on every request as
-// Authorization: Bearer, removes any x-api-key header (a leftover key from a framework's own
+// Transport returns an http.RoundTripper that puts the current token of src on every request. A
+// token bound to a key (an instance's, or one of an agent built WithDPoP) goes as Authorization: DPoP
+// with a fresh proof of that key, and a server nonce is echoed once; any other goes as
+// Authorization: Bearer. It removes any x-api-key header (a leftover key from a framework's own
 // configuration would otherwise beat the token), and stamps X-Request-Id and traceparent from the
 // OpenTelemetry span in the request context so the gateway's call record joins the caller's trace.
 //
@@ -53,7 +55,7 @@ func Transport(src oauth2.TokenSource, base http.RoundTripper, sendTo ...string)
 		}
 		origins[u.Scheme+"://"+u.Host] = true
 	}
-	return &transport{src: src, base: base, origins: origins}, nil
+	return &transport{src: src, base: base, origins: origins, nonces: &nonces{}}, nil
 }
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -72,9 +74,13 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			delete(out.Header, k) // a header set without canonical casing would otherwise survive
 		}
 	}
-	if t.dpop == nil {
+	key := t.dpop
+	if key == nil {
+		key, _ = tok.Extra(boundKeyExtra).(*Key)
+	}
+	if key == nil {
 		out.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-	} else if err := t.bindToKey(out, tok.AccessToken); err != nil {
+	} else if err := t.bindToKey(out, key, tok.AccessToken); err != nil {
 		closeBody(req)
 		return nil, err
 	}
@@ -87,15 +93,15 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	resp, err := t.base.RoundTrip(out)
-	if err != nil || t.dpop == nil {
+	if err != nil || key == nil {
 		return resp, err
 	}
-	return t.retryWithNonce(req, out, resp, tok.AccessToken)
+	return t.retryWithNonce(req, out, resp, key, tok.AccessToken)
 }
 
-// bindToKey sets Authorization: DPoP and a proof of the transport's key for req.
-func (t *transport) bindToKey(req *http.Request, token string) error {
-	proof, err := t.dpop.dpopProof(req.Method, proofURL(req.URL), token, t.nonces.get(req.URL.Scheme+"://"+req.URL.Host), time.Now())
+// bindToKey sets Authorization: DPoP and a proof of key for req.
+func (t *transport) bindToKey(req *http.Request, key *Key, token string) error {
+	proof, err := key.dpopProof(req.Method, proofURL(req.URL), token, t.nonces.get(req.URL.Scheme+"://"+req.URL.Host), time.Now())
 	if err != nil {
 		return err
 	}
@@ -106,7 +112,7 @@ func (t *transport) bindToKey(req *http.Request, token string) error {
 
 // retryWithNonce remembers a nonce the resource sent and, when it refused for lack of one, sends the
 // request once more with it. A request whose body cannot be replayed is not retried.
-func (t *transport) retryWithNonce(orig, sent *http.Request, resp *http.Response, token string) (*http.Response, error) {
+func (t *transport) retryWithNonce(orig, sent *http.Request, resp *http.Response, key *Key, token string) (*http.Response, error) {
 	nonce := resp.Header.Get(headerDPoPNonce)
 	if nonce == "" {
 		return resp, nil
@@ -130,7 +136,7 @@ func (t *transport) retryWithNonce(orig, sent *http.Request, resp *http.Response
 			delete(retry.Header, k)
 		}
 	}
-	if err := t.bindToKey(retry, token); err != nil {
+	if err := t.bindToKey(retry, key, token); err != nil {
 		return resp, nil
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxReply))

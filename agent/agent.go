@@ -53,6 +53,9 @@ type Agent struct {
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) error
 
+	doorsOnce sync.Once
+	doors     *Gateway // made on the first call to Gateway
+
 	sem      chan struct{} // guards the cached token: a one-slot lock that a context can leave
 	cached   Token
 	renewAt  time.Time
@@ -515,10 +518,23 @@ func (a *Agent) setNonce(n string) {
 
 // TokenSource is the agent's own token as an oauth2.TokenSource, for libraries that take one. It
 // mints on demand with a 30 s deadline per call.
-func (a *Agent) TokenSource() oauth2.TokenSource { return tokenSource{a.Token} }
+func (a *Agent) TokenSource() oauth2.TokenSource { return tokenSource{get: a.Token, key: a.boundKey} }
+
+// boundKeyExtra is where a token from this package carries the key it is bound to, so that
+// Transport can prove it whatever wraps the token source.
+const boundKeyExtra = "authfi_bound_key"
 
 type tokenSource struct {
 	get func(context.Context) (Token, error)
+	key func() (*Key, error) // the key the tokens are bound to; nil for unbound tokens
+}
+
+// boundKey is the key this agent's tokens are bound to, or nil when they are not bound.
+func (a *Agent) boundKey() (*Key, error) {
+	if !a.dpopBound() {
+		return nil, nil
+	}
+	return a.dpopKey()
 }
 
 func (s tokenSource) Token() (*oauth2.Token, error) {
@@ -528,7 +544,19 @@ func (s tokenSource) Token() (*oauth2.Token, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &oauth2.Token{AccessToken: t.Reveal(), TokenType: "Bearer", Expiry: t.Expiry}, nil
+	out := &oauth2.Token{AccessToken: t.Reveal(), TokenType: "Bearer", Expiry: t.Expiry}
+	if s.key == nil {
+		return out, nil
+	}
+	key, err := s.key()
+	if err != nil {
+		return nil, err
+	}
+	if key == nil {
+		return out, nil
+	}
+	out.TokenType = headerDPoP
+	return out.WithExtra(map[string]any{boundKeyExtra: key}), nil
 }
 
 func (a *Agent) String() string {
