@@ -161,6 +161,10 @@ func (e *GatewayError) Error() string {
 // or {"error": {...}}) and else from the WWW-Authenticate challenge.
 func gatewayError(resp *http.Response, body []byte) *GatewayError {
 	e := &GatewayError{Status: resp.StatusCode}
+	if said := stoppedInFront(resp.StatusCode, resp.Header); said != "" {
+		e.Code, e.Reason = "request_blocked", said
+		return e
+	}
 	var top map[string]any
 	if json.Unmarshal(body, &top) == nil {
 		if inner, ok := top["error"].(map[string]any); ok {

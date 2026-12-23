@@ -185,3 +185,34 @@ func TestABoundTokenNeverLeavesWithoutItsProof(t *testing.T) {
 		t.Fatalf("%v %v", err, sent)
 	}
 }
+
+func TestARequestStoppedInFrontSaysSo(t *testing.T) {
+	page := answer(403, http.Header{"Content-Type": {"text/html; charset=UTF-8"}, "Cf-Ray": {"abc-BOM"}}, "")
+	e := gatewayError(page, []byte("<!doctype html>"))
+	if e.Code != "request_blocked" || !strings.Contains(e.Error(), "stopped in front of AuthFi") || !strings.Contains(e.Error(), "abc-BOM") {
+		t.Fatalf("%v", e)
+	}
+	if said := stoppedInFront(403, http.Header{"Content-Type": {"application/json"}, "Cf-Ray": {"abc"}}); said != "" {
+		t.Fatalf("our own answer: %q", said)
+	}
+}
+
+// A page AuthFi passes on, a model provider's own refusal, is not one that was stopped in front.
+func TestAPassedOnPageIsNotStoppedInFront(t *testing.T) {
+	h := http.Header{"Content-Type": {"TEXT/HTML"}, "Cf-Ray": {"abc-BOM"}}
+	if said := stoppedInFront(403, h); !strings.HasSuffix(said, "reference abc-BOM") {
+		t.Fatalf("%q", said)
+	}
+	h.Set("X-Request-Id", "r1")
+	if said := stoppedInFront(403, h); said != "" {
+		t.Fatalf("our own answer: %q", said)
+	}
+	odd := http.Header{"Content-Type": {"text/html"}, "Cf-Ray": {"a b<c>"}}
+	if said := stoppedInFront(403, odd); said != stoppedWords {
+		t.Fatalf("%q", said)
+	}
+	err := withAnswerID(tokenFailure(403, []byte("<html>")), reply{status: 403, line: stoppedWords + "; reference abc", requestID: "Cf-Ray abc"})
+	if strings.Count(err.Error(), "abc") != 1 {
+		t.Fatalf("the reference is said twice: %v", err)
+	}
+}

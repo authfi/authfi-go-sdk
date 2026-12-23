@@ -169,7 +169,7 @@ func withAnswerID(err error, r reply) error {
 	var te *TokenError
 	if errors.As(err, &te) && te.Code == fmt.Sprintf("http_%d", r.status) {
 		said := r.line
-		if r.requestID != "" {
+		if r.requestID != "" && !strings.HasPrefix(said, stoppedWords) {
 			said += " (request " + r.requestID + ")"
 		}
 		te.Description = strings.TrimSpace(strings.TrimSpace(te.Description + " " + said))
