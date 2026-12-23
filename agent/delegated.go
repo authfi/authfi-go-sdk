@@ -24,26 +24,20 @@ const (
 	ViaExchange = "exchange"
 )
 
-// ErrSignInEnded is wrapped by the *TokenError of an exchange whose subject token AuthFI does not accept: the
-// person's sign-in ended or their access was stopped. They sign in again, and Exchange takes their new token.
-var ErrSignInEnded = errors.New("agent: the person's token is not accepted")
+// ErrSignInEnded is wrapped by the *TokenError of an exchange AuthFI refuses because the sign-in behind the subject
+// token has ended (the person was suspended or removed, or signed out). The same token is not sent again: the person
+// signs in, and Exchange takes their new token.
+var ErrSignInEnded = errors.New("agent: the person's sign-in has ended")
 
-// signInEnded marks a refused exchange that is about the person's token. An invalid_grant of an exchange is about
-// one of its two tokens: the person's, unless it names the actor, or asks for a newer one of a token about to
-// expire.
+// subjectSignInEnded is the platform's code for that refusal, which opens the description of its invalid_grant.
+const subjectSignInEnded = "EIDENTITY018"
+
+// signInEnded marks that refusal. Every other invalid_grant may pass later with the same token.
 func signInEnded(err error) error {
 	var te *TokenError
-	if !errors.As(err, &te) || te.Code != CodeInvalidGrant || strings.HasPrefix(te.Description, "actor") ||
-		strings.Contains(te.Description, "about to expire") {
-		return err
+	if errors.As(err, &te) && te.Code == CodeInvalidGrant && strings.HasPrefix(te.Description, subjectSignInEnded) {
+		te.Err = ErrSignInEnded
 	}
-	said := te.Description
-	if said == "" {
-		said = "no reason given"
-	}
-	te.Description = "AuthFI does not accept this person's token (" + said + "). If their sign-in ended or their " +
-		"access was stopped, have them sign in again, then call Exchange with their new token"
-	te.Err = ErrSignInEnded
 	return err
 }
 
@@ -228,8 +222,8 @@ func (a *Agent) AwaitUserToken(ctx context.Context, req *CIBARequest) (*Delegate
 //
 // The exchange creates state at the platform, so it is never sent twice. The result is renewed by
 // exchanging again within a minute of its expiry. When that fails, or answers a token that ends as
-// soon, the held token is used until it expires. A subject token AuthFI does not accept is
-// ErrSignInEnded, and is not sent again.
+// soon, the held token is used until it expires. A person whose sign-in has ended is
+// ErrSignInEnded.
 func (a *Agent) Exchange(ctx context.Context, subject authfi.Secret, scope []string, resource string) (*DelegatedToken, error) {
 	if a.inst != nil {
 		return nil, errInstanceNoAssertion
@@ -345,7 +339,7 @@ func (d *DelegatedToken) Token(ctx context.Context) (Token, error) {
 		if ctx.Err() == nil { // the caller giving up says nothing about the platform
 			d.retryAfter, d.lastErr = d.now().Add(renewBackoff), err
 			if errors.Is(err, ErrSignInEnded) {
-				d.retryAfter = d.now().AddDate(1000, 0, 0) // the same subject token is never accepted again
+				d.retryAfter = d.now().AddDate(1000, 0, 0) // the sign-in behind the subject token does not come back
 			}
 		}
 		if d.cur.valid(d.now(), 0) {

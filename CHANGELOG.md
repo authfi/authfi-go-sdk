@@ -11,7 +11,8 @@ github.com/authfi/authfi-go-sdk@v0.2.0`).
 - A request stopped by the network in front of AuthFi says so, with the reference to quote.
 - An exchanged delegated token is used until it expires: when an exchange near its expiry fails, or answers a token
   that ends as soon, the held token serves and no second exchange is made for it.
-- A person's token that AuthFI does not accept is `agent.ErrSignInEnded` (with `errors.Is`), and is not sent again.
+- When AuthFI says the person's sign-in has ended, the error is `agent.ErrSignInEnded` (with `errors.Is`) and the
+  token is not sent again. Any other refused exchange is tried again after 30 s.
 - **`Agent.Gateway()`**: the project's gateway doors (`/gateway/mcp`, `/gateway/llm`), a token for each, `MCPURL`,
   `LLMURL`, `ModelBaseURL`, `Client` and `Transport`, and `*GatewayError` with the reason of a refused request.
 - `TokenSource()` of an agent whose tokens are bound answers `TokenType` `DPoP`. A client that reads only the token,
