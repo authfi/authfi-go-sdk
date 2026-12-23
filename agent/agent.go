@@ -55,6 +55,7 @@ type Agent struct {
 
 	doorsOnce sync.Once
 	doors     *Gateway // made on the first call to Gateway
+	mcpDoor   *Agent   // this agent asking for MCP door tokens, made with doors
 
 	sem      chan struct{} // guards the cached token: a one-slot lock that a context can leave
 	cached   Token

@@ -35,8 +35,9 @@ type Gateway struct {
 // when its tokens are bound.
 func (a *Agent) Gateway() *Gateway {
 	a.doorsOnce.Do(func() {
+		a.mcpDoor = a.forResource(a.issuer + mcpPath)
 		a.doors = &Gateway{issuer: a.issuer,
-			mcp: a.forResource(a.issuer + mcpPath).TokenSource(), llm: a.forResource(a.issuer + llmPath).TokenSource()}
+			mcp: a.mcpDoor.TokenSource(), llm: a.forResource(a.issuer + llmPath).TokenSource()}
 	})
 	return a.doors
 }

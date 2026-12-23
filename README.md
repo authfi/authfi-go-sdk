@@ -232,10 +232,16 @@ res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "tickets__reply", Ar
 A mandate (a task in the console) is a person's authority for one piece of work, bounded by a task template of the project's. The agent asks for it with that person's access token and does the work through the mandate's gateway.
 
 ```go
+// a is an agent signed in as an instance
 m, err := a.RequestMandate(ctx, "support.refund", authfi.NewSecret(personToken), map[string]any{"order": "4411"})
+if err != nil {
+    return err
+}
 if m.Pending() {
     fmt.Println("waiting for approval", m.ApprovalURL)
-    m, err = a.AwaitMandate(ctx, m)
+    if m, err = a.AwaitMandate(ctx, m); err != nil {
+        return err // refused, or it ran out
+    }
 }
 client, err := m.Gateway().Client() // every call is held to the mandate
 ```

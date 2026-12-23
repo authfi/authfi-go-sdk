@@ -60,8 +60,7 @@ func (m *Mandate) Gateway() *Gateway {
 }
 
 // RequestMandate asks for a mandate from the project's template, for the person whose access token is
-// subject. The agent's own token is the actor, so the agent must hold a bound token: an instance, or
-// WithDPoP. params fill the template; nil is none. A template that needs the person's approval answers
+// subject. The agent's own token is the actor, so the agent must be signed in as an instance. params fill the template; nil is none. A template that needs the person's approval answers
 // a Pending mandate. The request creates state at the platform, so it is sent once.
 func (a *Agent) RequestMandate(ctx context.Context, template string, subject authfi.Secret, params map[string]any) (*Mandate, error) {
 	if strings.TrimSpace(template) == "" {
@@ -70,8 +69,8 @@ func (a *Agent) RequestMandate(ctx context.Context, template string, subject aut
 	if subject.IsEmpty() {
 		return nil, errors.New("agent: the person's token is required")
 	}
-	if !a.dpopBound() {
-		return nil, errors.New("agent: a mandate is held by the agent's key: sign in as an instance, or use WithDPoP")
+	if a.inst == nil {
+		return nil, errors.New("agent: a mandate is asked for by an agent signed in as an instance: use NewInstance or NewInstanceFromEnv")
 	}
 	if params == nil {
 		params = map[string]any{}
@@ -84,7 +83,8 @@ func (a *Agent) RequestMandate(ctx context.Context, template string, subject aut
 	if err != nil {
 		return nil, &TokenError{Code: "discovery_failed", Description: authfi.Scrub(err.Error()), Err: err}
 	}
-	own, err := a.Gateway().mcp.Token()
+	a.Gateway()
+	own, err := a.mcpDoor.Token(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -96,12 +96,12 @@ func (a *Agent) RequestMandate(ctx context.Context, template string, subject aut
 		"grant_type":            {grantTokenExchange},
 		"subject_token":         {subject.Reveal()},
 		"subject_token_type":    {accessTokenType},
-		"actor_token":           {own.AccessToken},
+		"actor_token":           {own.Reveal()},
 		"actor_token_type":      {accessTokenType},
 		"authorization_details": {string(details)},
 		"resource":              {a.issuer + mcpPath},
 	}
-	secrets := []string{subject.Reveal(), own.AccessToken}
+	secrets := []string{subject.Reveal(), own.Reveal()}
 	r, err := a.postProved(ctx, ep.token, form, key)
 	if err != nil {
 		return nil, &TokenError{Code: "unreachable", Description: authfi.Scrub(err.Error(), secrets...), Err: err}
@@ -133,12 +133,16 @@ func (a *Agent) heldMandate(r reply, id string, secrets ...string) (*Mandate, er
 		return nil, err
 	}
 	var body struct {
-		Details []struct {
+		TokenType string `json:"token_type"`
+		Details   []struct {
 			Type      string `json:"type"`
 			MandateID string `json:"mandate_id"`
 		} `json:"authorization_details"`
 	}
 	_ = json.Unmarshal(r.body, &body)
+	if !strings.EqualFold(body.TokenType, headerDPoP) {
+		return nil, &TokenError{Code: "invalid_response", Description: "the token endpoint answered a mandate that no key holds", Status: r.status}
+	}
 	for _, d := range body.Details {
 		if d.Type == mandateDetailType && d.MandateID != "" {
 			id = d.MandateID
