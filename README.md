@@ -5,7 +5,7 @@ Official Go SDK for [AuthFI](https://authfi.io) — the identity control plane.
 ## Install
 
 ```bash
-go get github.com/authfi/authfi-go-sdk
+go get github.com/authfi/authfi-go-sdk@v0.3.0
 ```
 
 ## Quick Start
