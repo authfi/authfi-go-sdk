@@ -73,3 +73,20 @@ func answerLine(status int, body []byte, req *http.Request) string {
 	}
 	return line
 }
+
+// stoppedInFront is what to tell a developer about a 403 that is a web page from the network in front
+// of AuthFi and not an answer of AuthFi's; empty for any other answer.
+func stoppedInFront(status int, h http.Header) string {
+	ray := h.Get("Cf-Ray")
+	if status != http.StatusForbidden || ray == "" || !strings.HasPrefix(h.Get("Content-Type"), "text/html") {
+		return ""
+	}
+	return "the request was stopped in front of AuthFi, before it reached the service; reference " + authfi.Scrub(ray)
+}
+
+func orElse(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}

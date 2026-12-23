@@ -8,6 +8,7 @@ github.com/authfi/authfi-go-sdk@v0.2.0`).
 
 ### Added
 
+- A request stopped by the network in front of AuthFi says so, with the reference to quote.
 - **`Agent.Gateway()`**: the project's gateway doors (`/gateway/mcp`, `/gateway/llm`), a token for each, `MCPURL`,
   `LLMURL`, `ModelBaseURL`, `Client` and `Transport`, and `*GatewayError` with the reason of a refused request.
 - `TokenSource()` of an agent whose tokens are bound answers `TokenType` `DPoP`. A client that reads only the token,

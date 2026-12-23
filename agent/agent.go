@@ -295,7 +295,7 @@ func (a *Agent) do(req *http.Request) (reply, error) {
 	}
 	return reply{status: resp.StatusCode, body: body, nonce: resp.Header.Get(headerDPoPNonce),
 		retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), requestID: answerID(resp.Header),
-		line: answerLine(resp.StatusCode, body, req)}, nil
+		line: orElse(stoppedInFront(resp.StatusCode, resp.Header), answerLine(resp.StatusCode, body, req))}, nil
 }
 
 // scrubbedNetError keeps the failure and drops the URL, which may carry a query a caller built.

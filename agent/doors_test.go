@@ -185,3 +185,14 @@ func TestABoundTokenNeverLeavesWithoutItsProof(t *testing.T) {
 		t.Fatalf("%v %v", err, sent)
 	}
 }
+
+func TestARequestStoppedInFrontSaysSo(t *testing.T) {
+	page := answer(403, http.Header{"Content-Type": {"text/html; charset=UTF-8"}, "Cf-Ray": {"abc-BOM"}}, "")
+	e := gatewayError(page, []byte("<!doctype html>"))
+	if e.Code != "request_blocked" || !strings.Contains(e.Error(), "stopped in front of AuthFi") || !strings.Contains(e.Error(), "abc-BOM") {
+		t.Fatalf("%v", e)
+	}
+	if said := stoppedInFront(403, http.Header{"Content-Type": {"application/json"}, "Cf-Ray": {"abc"}}); said != "" {
+		t.Fatalf("our own answer: %q", said)
+	}
+}
