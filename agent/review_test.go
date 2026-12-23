@@ -264,6 +264,93 @@ func TestDelegatedTokenRenewalIsKept(t *testing.T) {
 	}
 }
 
+func TestARenewedTokenThatEndsSoonIsUsedUntilItExpires(t *testing.T) {
+	now := time.Now()
+	clock := func() time.Time { return now }
+	renewals := 0
+	old := Token{secret: authfi.NewSecret("old"), Expiry: now.Add(30 * time.Second)}
+	d := newDelegated(old, ViaExchange, func(context.Context) (Token, error) {
+		renewals++
+		return Token{secret: authfi.NewSecret("short"), Expiry: old.Expiry}, nil
+	}, clock)
+	for i := 0; i < 3; i++ {
+		if tok, err := d.Token(context.Background()); err != nil || tok.Reveal() != "short" {
+			t.Fatal(tok, err)
+		}
+		now = now.Add(5 * time.Second)
+	}
+	if renewals != 1 {
+		t.Fatalf("one exchange for the held token, got %d", renewals)
+	}
+	now = old.Expiry
+	_, _ = d.Token(context.Background())
+	if renewals != 2 {
+		t.Fatalf("an expired token is exchanged again, got %d", renewals)
+	}
+}
+
+func TestAStoppedPersonKeepsTheHeldTokenThenGetsATypedErrorWithNoRetry(t *testing.T) {
+	now := time.Now()
+	renewals := 0
+	old := Token{secret: authfi.NewSecret("old"), Expiry: now.Add(30 * time.Second)}
+	d := newDelegated(old, ViaExchange, func(context.Context) (Token, error) {
+		renewals++
+		return Token{}, signInEnded(&TokenError{Code: CodeInvalidGrant, Description: "EIDENTITY018: the sign-in behind subject_token has ended; the person must sign in again"})
+	}, func() time.Time { return now })
+	for i := 0; i < 2; i++ {
+		if tok, err := d.Token(context.Background()); err != nil || tok.Reveal() != "old" {
+			t.Fatal(tok, err)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		now = now.Add(time.Hour)
+		if _, err := d.Token(context.Background()); !errors.Is(err, ErrSignInEnded) {
+			t.Fatal(err)
+		}
+	}
+	if renewals != 1 {
+		t.Fatalf("a refused subject token is not sent again, sent %d times", renewals)
+	}
+}
+
+func TestOnlyAnEndedSignInIsFinal(t *testing.T) {
+	for said, ended := range map[string]bool{
+		"EIDENTITY018: the sign-in behind subject_token has ended; the person must sign in again": true,
+		"subject_token verification failed":                      false,
+		"subject_token is about to expire; ask with a newer one": false,
+		"consent to this application was withdrawn":              false,
+		"actor_token verification failed":                        false,
+	} {
+		err := signInEnded(&TokenError{Code: CodeInvalidGrant, Description: said})
+		if errors.Is(err, ErrSignInEnded) != ended {
+			t.Errorf("%q: ended = %v", said, !ended)
+		}
+	}
+}
+
+func TestAnyOtherRefusalIsSentAgainAfterAWaitAndASuccessThenServes(t *testing.T) {
+	now := time.Now()
+	renewals := 0
+	old := Token{secret: authfi.NewSecret("old"), Expiry: now.Add(50 * time.Second)}
+	d := newDelegated(old, ViaExchange, func(context.Context) (Token, error) {
+		renewals++
+		if renewals == 1 {
+			return Token{}, signInEnded(&TokenError{Code: CodeInvalidGrant, Description: "subject_token verification failed"})
+		}
+		return Token{secret: authfi.NewSecret("new"), Expiry: now.Add(10 * time.Minute)}, nil
+	}, func() time.Time { return now })
+	for _, step := range []struct {
+		after time.Duration
+		want  string
+		sent  int
+	}{{0, "old", 1}, {29 * time.Second, "old", 1}, {time.Second, "new", 2}} {
+		now = now.Add(step.after)
+		if tok, err := d.Token(context.Background()); err != nil || tok.Reveal() != step.want || renewals != step.sent {
+			t.Fatalf("%v %v after %d exchanges, want %s after %d", tok.Reveal(), err, renewals, step.want, step.sent)
+		}
+	}
+}
+
 func TestAZeroDelegatedTokenIsAnErrorNotAPanic(t *testing.T) {
 	var d DelegatedToken
 	if _, err := d.Token(context.Background()); err == nil {

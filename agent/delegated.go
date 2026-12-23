@@ -24,6 +24,23 @@ const (
 	ViaExchange = "exchange"
 )
 
+// ErrSignInEnded is wrapped by the *TokenError of an exchange AuthFI refuses because the sign-in behind the subject
+// token has ended (the person was suspended or removed, or signed out). The same token is not sent again: the person
+// signs in, and Exchange takes their new token.
+var ErrSignInEnded = errors.New("agent: the person's sign-in has ended")
+
+// subjectSignInEnded is the platform's code for that refusal, which opens the description of its invalid_grant.
+const subjectSignInEnded = "EIDENTITY018"
+
+// signInEnded marks that refusal. Every other invalid_grant may pass later with the same token.
+func signInEnded(err error) error {
+	var te *TokenError
+	if errors.As(err, &te) && te.Code == CodeInvalidGrant && strings.HasPrefix(te.Description, subjectSignInEnded) {
+		te.Err = ErrSignInEnded
+	}
+	return err
+}
+
 // CIBARequest is a pending request for a person's approval. The handle is a bearer value and is
 // held as a Secret.
 type CIBARequest struct {
@@ -204,7 +221,9 @@ func (a *Agent) AwaitUserToken(ctx context.Context, req *CIBARequest) (*Delegate
 // actor_token, so the request carries no client assertion. scope and resource narrow the result.
 //
 // The exchange creates state at the platform, so it is never sent twice. The result is renewed by
-// exchanging again for as long as subject stays valid.
+// exchanging again within a minute of its expiry. When that fails, or answers a token that ends as
+// soon, the held token is used until it expires. A person whose sign-in has ended is
+// ErrSignInEnded.
 func (a *Agent) Exchange(ctx context.Context, subject authfi.Secret, scope []string, resource string) (*DelegatedToken, error) {
 	if a.inst != nil {
 		return nil, errInstanceNoAssertion
@@ -246,7 +265,7 @@ func (a *Agent) Exchange(ctx context.Context, subject authfi.Secret, scope []str
 		}
 		tok, err := parseToken(r.status, r.body, a.now(), subject.Reveal(), own.Reveal())
 		if err != nil {
-			err = withAnswerID(err, r)
+			err = signInEnded(withAnswerID(err, r))
 			a.logRefusal("token_exchange", err)
 		}
 		return tok, err
@@ -257,6 +276,7 @@ func (a *Agent) Exchange(ctx context.Context, subject authfi.Secret, scope []str
 	}
 	d := newDelegated(tok, ViaExchange, exchange, a.now)
 	d.key = a.boundKey
+	d.retryAfter = d.renewNotBefore(tok)
 	return d, nil
 }
 
@@ -270,7 +290,7 @@ type DelegatedToken struct {
 	key     func() (*Key, error) // the key the token is bound to, as tokenSource.key
 	now     func() time.Time
 
-	retryAfter time.Time // a failed renewal is not tried again before this
+	retryAfter time.Time // no renewal before this
 	lastErr    error
 }
 
@@ -289,7 +309,8 @@ func (d *DelegatedToken) Via() string { return d.via }
 func (d *DelegatedToken) Subject() string { return d.subject }
 
 // Token returns the current token. An exchanged token is exchanged again within a minute of
-// expiry; a CIBA token is not renewed, and Token returns expired_token once it has run out.
+// expiry, once for each token held, and serves until it expires; a CIBA token is not renewed, and
+// Token returns expired_token once it has run out.
 func (d *DelegatedToken) Token(ctx context.Context) (Token, error) {
 	if d == nil || d.sem == nil {
 		return Token{}, errors.New("agent: a DelegatedToken comes from AwaitUserToken or Exchange")
@@ -317,14 +338,26 @@ func (d *DelegatedToken) Token(ctx context.Context) (Token, error) {
 	if err != nil {
 		if ctx.Err() == nil { // the caller giving up says nothing about the platform
 			d.retryAfter, d.lastErr = d.now().Add(renewBackoff), err
+			if errors.Is(err, ErrSignInEnded) {
+				d.retryAfter = d.now().AddDate(1000, 0, 0) // the sign-in behind the subject token does not come back
+			}
 		}
 		if d.cur.valid(d.now(), 0) {
 			return d.cur, nil // the old token still works; the caller meets the refusal when it runs out
 		}
 		return Token{}, err
 	}
-	d.cur, d.retryAfter, d.lastErr = t, time.Time{}, nil
+	d.cur, d.retryAfter, d.lastErr = t, d.renewNotBefore(t), nil
 	return t, nil
+}
+
+// renewNotBefore is when t may first be exchanged for another. A token already inside the renewal skew ends with
+// the person's own: another exchange would answer no longer one.
+func (d *DelegatedToken) renewNotBefore(t Token) time.Time {
+	if t.valid(d.now(), renewSkew) {
+		return time.Time{}
+	}
+	return t.Expiry
 }
 
 // TokenSource is the delegated token as an oauth2.TokenSource.
