@@ -8,6 +8,16 @@ github.com/authfi/authfi-go-sdk@v0.2.0`).
 
 ### Added
 
+- **`Agent.Gateway()`**: the project's gateway doors (`/gateway/mcp`, `/gateway/llm`), a token for each, `MCPURL`,
+  `LLMURL`, `ModelBaseURL`, `Client` and `Transport`, and `*GatewayError` with the reason of a refused request.
+- `TokenSource()` of an agent whose tokens are bound answers `TokenType` `DPoP`. A client that reads only the token,
+  such as `oauth2.Transport`, sends no proof and is refused: use `agent.Transport`. `Transport` sends no bound token whose
+  key it cannot get.
+- **Mandates**: `Agent.RequestMandate` and `AwaitMandate` start a task for a person, and `Mandate.Gateway()` makes every
+  call inside it.
+- **`agent.Transport` proves a bound token**: a token source of an instance, or of an agent built `WithDPoP`, is sent as
+  `Authorization: DPoP` with a proof per request. `DPoPTransport` is unchanged.
+
 - **Opt-in verification of ML-DSA-87 agent tokens** (`Config.AcceptMLDSA87AgentTokens`, default false). Off, behaviour
   is unchanged. On, `alg: ML-DSA-87` is accepted with a key of the PQ key set (AKP, 2,592 bytes), the header equal to
   the key's algorithm, a 4,627-byte pure ML-DSA-87 signature and the empty context. Needs Go 1.27. Tested with the

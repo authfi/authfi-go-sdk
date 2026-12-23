@@ -183,7 +183,9 @@ func (a *Agent) AwaitUserToken(ctx context.Context, req *CIBARequest) (*Delegate
 			if err != nil {
 				return nil, err
 			}
-			return newDelegated(tok, ViaCIBA, nil, a.now), nil
+			d := newDelegated(tok, ViaCIBA, nil, a.now)
+			d.key = a.boundKey
+			return d, nil
 		}
 		te := tokenFailure(r.status, r.body, assertion.Reveal(), req.authReqID.Reveal())
 		switch {
@@ -244,6 +246,7 @@ func (a *Agent) Exchange(ctx context.Context, subject authfi.Secret, scope []str
 		}
 		tok, err := parseToken(r.status, r.body, a.now(), subject.Reveal(), own.Reveal())
 		if err != nil {
+			err = withAnswerID(err, r)
 			a.logRefusal("token_exchange", err)
 		}
 		return tok, err
@@ -252,7 +255,9 @@ func (a *Agent) Exchange(ctx context.Context, subject authfi.Secret, scope []str
 	if err != nil {
 		return nil, err
 	}
-	return newDelegated(tok, ViaExchange, exchange, a.now), nil
+	d := newDelegated(tok, ViaExchange, exchange, a.now)
+	d.key = a.boundKey
+	return d, nil
 }
 
 // DelegatedToken is a token for a person's delegation to this agent. It prints redacted.
@@ -262,6 +267,7 @@ type DelegatedToken struct {
 	via     string
 	subject string
 	renew   func(context.Context) (Token, error)
+	key     func() (*Key, error) // the key the token is bound to, as tokenSource.key
 	now     func() time.Time
 
 	retryAfter time.Time // a failed renewal is not tried again before this
@@ -322,7 +328,9 @@ func (d *DelegatedToken) Token(ctx context.Context) (Token, error) {
 }
 
 // TokenSource is the delegated token as an oauth2.TokenSource.
-func (d *DelegatedToken) TokenSource() oauth2.TokenSource { return tokenSource{d.Token} }
+func (d *DelegatedToken) TokenSource() oauth2.TokenSource {
+	return tokenSource{get: d.Token, key: d.key}
+}
 
 func (d *DelegatedToken) String() string {
 	return fmt.Sprintf("agent.DelegatedToken(via=%s, subject=%s)", d.via, d.subject)

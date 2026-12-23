@@ -53,6 +53,10 @@ type Agent struct {
 	now   func() time.Time
 	sleep func(context.Context, time.Duration) error
 
+	doorsOnce sync.Once
+	doors     *Gateway // made on the first call to Gateway
+	mcpDoor   *Agent   // this agent asking for MCP door tokens, made with doors
+
 	sem      chan struct{} // guards the cached token: a one-slot lock that a context can leave
 	cached   Token
 	renewAt  time.Time
@@ -263,6 +267,19 @@ type reply struct {
 	body       []byte
 	nonce      string        // the DPoP-Nonce header, when the endpoint sent one
 	retryAfter time.Duration // the Retry-After header, zero when none
+	requestID  string        // X-Request-Id and Cf-Ray of the answer, when sent
+	line       string        // answerLine of an error answer
+}
+
+// answerID is how an answer is found in the logs: the platform's request id and the edge's ray.
+func answerID(h http.Header) string {
+	ids := []string{}
+	for _, name := range []string{"X-Request-Id", "Cf-Ray"} {
+		if v := h.Get(name); v != "" {
+			ids = append(ids, name+" "+v)
+		}
+	}
+	return authfi.Scrub(strings.Join(ids, ", "))
 }
 
 func (a *Agent) do(req *http.Request) (reply, error) {
@@ -277,7 +294,8 @@ func (a *Agent) do(req *http.Request) (reply, error) {
 		return reply{}, errors.New("the reply could not be read")
 	}
 	return reply{status: resp.StatusCode, body: body, nonce: resp.Header.Get(headerDPoPNonce),
-		retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}, nil
+		retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), requestID: answerID(resp.Header),
+		line: answerLine(resp.StatusCode, body, req)}, nil
 }
 
 // scrubbedNetError keeps the failure and drops the URL, which may carry a query a caller built.
@@ -454,6 +472,7 @@ func (a *Agent) mint(ctx context.Context) (Token, error) {
 			continue
 		}
 		tok, err := parseToken(r.status, r.body, a.now(), assertion.Reveal())
+		err = withAnswerID(err, r)
 		var te *TokenError
 		if errors.As(err, &te) {
 			te.RetryAfter = r.retryAfter
@@ -515,10 +534,23 @@ func (a *Agent) setNonce(n string) {
 
 // TokenSource is the agent's own token as an oauth2.TokenSource, for libraries that take one. It
 // mints on demand with a 30 s deadline per call.
-func (a *Agent) TokenSource() oauth2.TokenSource { return tokenSource{a.Token} }
+func (a *Agent) TokenSource() oauth2.TokenSource { return tokenSource{get: a.Token, key: a.boundKey} }
+
+// boundKeyExtra is where a token from this package carries the key it is bound to, so that
+// Transport can prove it whatever wraps the token source.
+const boundKeyExtra = "authfi_bound_key"
 
 type tokenSource struct {
 	get func(context.Context) (Token, error)
+	key func() (*Key, error) // the key the tokens are bound to; nil for unbound tokens
+}
+
+// boundKey is the key this agent's tokens are bound to, or nil when they are not bound.
+func (a *Agent) boundKey() (*Key, error) {
+	if !a.dpopBound() {
+		return nil, nil
+	}
+	return a.dpopKey()
 }
 
 func (s tokenSource) Token() (*oauth2.Token, error) {
@@ -528,7 +560,19 @@ func (s tokenSource) Token() (*oauth2.Token, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &oauth2.Token{AccessToken: t.Reveal(), TokenType: "Bearer", Expiry: t.Expiry}, nil
+	out := &oauth2.Token{AccessToken: t.Reveal(), TokenType: "Bearer", Expiry: t.Expiry}
+	if s.key == nil {
+		return out, nil
+	}
+	key, err := s.key()
+	if err != nil {
+		return nil, err
+	}
+	if key == nil {
+		return out, nil
+	}
+	out.TokenType = headerDPoP
+	return out.WithExtra(map[string]any{boundKeyExtra: key}), nil
 }
 
 func (a *Agent) String() string {

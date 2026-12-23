@@ -167,7 +167,9 @@ Errors that carry a server's reply have every secret and every JWT-shaped string
 
 ```go
 key, _ := agent.LoadKey("/run/secrets/agent.key", "") // refuses a file others can read
-a, _ := agent.New("https://acme.authfi.io", "agt_...", key, agent.WithResource("my-api-client-id"))
+dpopKey, _ := agent.GenerateKey(agent.ES256, "") // the key the tokens are bound to
+a, _ := agent.New("https://acme.authfi.io", "agt_...", key,
+    agent.WithResource("my-api-client-id"), agent.WithDPoP(dpopKey))
 
 tok, err := a.Token(ctx) // cached, renewed a minute before expiry, a fresh assertion per mint
 
@@ -178,9 +180,9 @@ delegated, err := a.AwaitUserToken(ctx, req) // honours slow_down; a denial retu
 // Or from a token your user already holds:
 delegated, err := a.Exchange(ctx, authfi.NewSecret(userToken), nil, "my-api-client-id")
 
-// Any http.Client (the Anthropic Go SDK, LangChainGo, the MCP Go SDK) can use the current token,
-// sent only to the origins you name:
-rt, _ := agent.Transport(a.TokenSource(), nil, "https://acme.authfi.io")
+// Any http.Client can use the current token, sent only to the origins you name, with a proof of
+// the key for each request.
+rt, _ := a.DPoPTransport(nil, "https://api.example.com")
 client := &http.Client{Transport: rt}
 ```
 
@@ -207,6 +209,44 @@ rt, _ := a.DPoPTransport(nil, "https://api.example.com") // Authorization: DPoP 
 Or let the environment say it all: `agent.NewInstanceFromEnv()` reads `AUTHFI_ISSUER`, `AUTHFI_AGENT_ID`, `AUTHFI_DEVICE_KEY_FILE` (else the Kubernetes token file; the device key wins when both are there), `AUTHFI_CONFIG_VERSION` and `AUTHFI_CONFIG_DIGEST`, and optionally `AUTHFI_IMAGE_DIGEST`, `AUTHFI_API_ORIGIN` and `AUTHFI_AGENT_RESOURCE`. A new agent a person is observing signs in with `agent.ObserveConfiguration()` (`AUTHFI_CONFIG_OBSERVE=1`); that is never the default. Options passed to `NewInstanceFromEnv` are applied after the environment, so an option overrides the variable that names the same setting.
 
 The attestation and the token are cached, shared by concurrent callers, and renewed lazily on the call path a minute before they end: a warm call makes no request. A sign-in request is never sent twice, because its evidence works once; the platform answers every failed sign-in the same way, so the error says what to check and the reason is on the audit tape (`agent.attest.refused`). A Kubernetes token counts as used once the sign-in has sent it, so a connection that fails after the send leaves the next sign-in waiting until the kubelet rotates the file (up to about 8 minutes); a token that lives longer than 600 seconds is named before it is sent. If a renewal cannot reach the platform (no connection or a 5xx) while the current token is still valid, that token is used until it expires and a warning is logged; a refusal such as `invalid_client` is never softened. Acting for a person (CIBA, token exchange) is not yet available to an instance and returns code `not_supported`.
+
+## Call tools and models through the gateway
+
+The gateway's two doors are `<issuer>/gateway/mcp` for tools and `<issuer>/gateway/llm` for models. `a.Gateway()` holds a token for each and sends every request only the token of its door.
+
+```go
+a, err := agent.NewInstanceFromEnv()
+gw := a.Gateway()
+client, err := gw.Client() // the token, a proof of its key and X-Request-Id on every request
+
+// Tools: the MCP Go SDK (github.com/modelcontextprotocol/go-sdk/mcp)
+session, err := mcp.NewClient(&mcp.Implementation{Name: "my-agent", Version: "1"}, nil).Connect(ctx,
+    &mcp.StreamableClientTransport{Endpoint: gw.MCPURL(), HTTPClient: client}, nil)
+res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "tickets__reply", Arguments: map[string]any{"ticket": "4821"}})
+
+// Models: give a provider's SDK gw.ModelBaseURL("openai") or gw.ModelBaseURL("anthropic") and client
+```
+
+### A task for one job
+
+A mandate (a task in the console) is a person's authority for one piece of work, bounded by a task template of the project's. The agent asks for it with that person's access token and does the work through the mandate's gateway.
+
+```go
+// a is an agent signed in as an instance
+m, err := a.RequestMandate(ctx, "support.refund", authfi.NewSecret(personToken), map[string]any{"order": "4411"})
+if err != nil {
+    return err
+}
+if m.Pending() {
+    fmt.Println("waiting for approval", m.ApprovalURL)
+    if m, err = a.AwaitMandate(ctx, m); err != nil {
+        return err // refused, or it ran out
+    }
+}
+client, err := m.Gateway().Client() // every call is held to the mandate
+```
+
+A request the gateway refuses with HTTP 401 or 403 fails with a `*agent.GatewayError` that carries the reason. A refused tool call is a result: read it with `agent.ReadResult`.
 
 ## Revocation: stop an agent's tokens the moment AuthFI withdraws it
 
