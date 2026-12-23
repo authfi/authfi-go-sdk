@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -130,15 +131,38 @@ func TestPendingMandate(t *testing.T) {
 	}
 }
 
-// A refusal from in front of the service says what it was and how to find it.
+// A refusal from in front of the service says what it was and how to find it, and repeats nothing sent.
 func TestAnAnswerWithNoOAuthErrorExplainsItself(t *testing.T) {
-	err := withAnswerID(tokenFailure(403, []byte("error code: 1020\nmore")), reply{status: 403, requestID: "Cf-Ray abc"})
+	err := withAnswerID(tokenFailure(403, []byte("x")), reply{status: 403, line: "error code: 1020", requestID: "Cf-Ray abc"})
 	for _, want := range []string{"http_403", "error code: 1020", "Cf-Ray abc"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("%q does not say %q", err.Error(), want)
 		}
 	}
-	if strings.Contains(err.Error(), "more") {
-		t.Errorf("only the first line: %q", err.Error())
+}
+
+func TestAnAnswerLineNeverRepeatsWhatWasSent(t *testing.T) {
+	const secret = "sk+client/secret=0123456789"
+	form := url.Values{"client_secret": {secret}}.Encode()
+	req, err := http.NewRequest(http.MethodPost, "https://acme.authfi.io/oauth/token", strings.NewReader(form))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer tok_abcdefgh")
+	for _, echoed := range []string{secret, url.QueryEscape(secret), form, strings.Repeat("x", 190) + secret, "tok_abcdefgh"} {
+		line := answerLine(403, []byte("blocked: "+echoed), req)
+		for _, leak := range []string{"0123456789", "sk+client", "sk%2Bclient", "tok_abcdefgh"} {
+			if strings.Contains(line, leak) {
+				t.Errorf("%q repeats %q", line, leak)
+			}
+		}
+	}
+	for body, want := range map[string]string{`{"detail":"rt_1"}`: "a JSON answer", "a\x1b[31mred": "a [31mred"} {
+		if got := answerLine(403, []byte(body), req); got != want {
+			t.Errorf("%q: got %q", body, got)
+		}
+	}
+	if got := answerLine(201, []byte(`{"refresh_token":"rt_1234567890"}`), req); got != "" {
+		t.Errorf("a success is printed: %q", got)
 	}
 }

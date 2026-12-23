@@ -268,6 +268,7 @@ type reply struct {
 	nonce      string        // the DPoP-Nonce header, when the endpoint sent one
 	retryAfter time.Duration // the Retry-After header, zero when none
 	requestID  string        // X-Request-Id and Cf-Ray of the answer, when sent
+	line       string        // answerLine of an error answer
 }
 
 // answerID is how an answer is found in the logs: the platform's request id and the edge's ray.
@@ -293,7 +294,8 @@ func (a *Agent) do(req *http.Request) (reply, error) {
 		return reply{}, errors.New("the reply could not be read")
 	}
 	return reply{status: resp.StatusCode, body: body, nonce: resp.Header.Get(headerDPoPNonce),
-		retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), requestID: answerID(resp.Header)}, nil
+		retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), requestID: answerID(resp.Header),
+		line: answerLine(resp.StatusCode, body, req)}, nil
 }
 
 // scrubbedNetError keeps the failure and drops the URL, which may carry a query a caller built.

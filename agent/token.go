@@ -161,27 +161,18 @@ func tokenFailure(status int, body []byte, secrets ...string) *TokenError {
 	if code == "" || len(code) > 64 || strings.ContainsAny(code, " \t\r\n\"") || authfi.Scrub(code, secrets...) != code {
 		code = fmt.Sprintf("http_%d", status)
 	}
-	description := e.Description
-	if e.Code == "" {
-		// No OAuth error: the answer's first line is what there is to go on.
-		line, _, _ := strings.Cut(strings.TrimSpace(string(body[:minLen(len(body), 1024)])), "\n")
-		description = line[:minLen(len(line), 200)]
-	}
-	return &TokenError{Code: code, Description: authfi.Scrub(description, secrets...), Status: status}
+	return &TokenError{Code: code, Description: authfi.Scrub(e.Description, secrets...), Status: status}
 }
 
-func minLen(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-// withAnswerID adds the ids that find an answer to an error that carried no OAuth error.
+// withAnswerID adds what an answer with no OAuth error said, and the ids that find it.
 func withAnswerID(err error, r reply) error {
 	var te *TokenError
-	if errors.As(err, &te) && te.Code == fmt.Sprintf("http_%d", r.status) && r.requestID != "" {
-		te.Description = strings.TrimSpace(te.Description + " (request " + r.requestID + ")")
+	if errors.As(err, &te) && te.Code == fmt.Sprintf("http_%d", r.status) {
+		said := r.line
+		if r.requestID != "" {
+			said += " (request " + r.requestID + ")"
+		}
+		te.Description = strings.TrimSpace(strings.TrimSpace(te.Description + " " + said))
 	}
 	return err
 }
