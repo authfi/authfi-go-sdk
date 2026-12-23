@@ -167,7 +167,9 @@ Errors that carry a server's reply have every secret and every JWT-shaped string
 
 ```go
 key, _ := agent.LoadKey("/run/secrets/agent.key", "") // refuses a file others can read
-a, _ := agent.New("https://acme.authfi.io", "agt_...", key, agent.WithResource("my-api-client-id"))
+dpopKey, _ := agent.GenerateKey(agent.ES256, "") // the key the tokens are bound to
+a, _ := agent.New("https://acme.authfi.io", "agt_...", key,
+    agent.WithResource("my-api-client-id"), agent.WithDPoP(dpopKey))
 
 tok, err := a.Token(ctx) // cached, renewed a minute before expiry, a fresh assertion per mint
 
@@ -178,9 +180,9 @@ delegated, err := a.AwaitUserToken(ctx, req) // honours slow_down; a denial retu
 // Or from a token your user already holds:
 delegated, err := a.Exchange(ctx, authfi.NewSecret(userToken), nil, "my-api-client-id")
 
-// Any http.Client can use the current token, sent only to the origins you name. A token bound to a
-// key goes with a proof of that key for each request.
-rt, _ := agent.Transport(a.TokenSource(), nil, "https://api.example.com")
+// Any http.Client can use the current token, sent only to the origins you name, with a proof of
+// the key for each request.
+rt, _ := a.DPoPTransport(nil, "https://api.example.com")
 client := &http.Client{Transport: rt}
 ```
 
@@ -223,6 +225,19 @@ session, err := mcp.NewClient(&mcp.Implementation{Name: "my-agent", Version: "1"
 res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "tickets__reply", Arguments: map[string]any{"ticket": "4821"}})
 
 // Models: give a provider's SDK gw.ModelBaseURL("openai") or gw.ModelBaseURL("anthropic") and client
+```
+
+### A task for one job
+
+A mandate (a task in the console) is a person's authority for one piece of work, bounded by a task template of the project's. The agent asks for it with that person's access token and does the work through the mandate's gateway.
+
+```go
+m, err := a.RequestMandate(ctx, "support.refund", authfi.NewSecret(personToken), map[string]any{"order": "4411"})
+if m.Pending() {
+    fmt.Println("waiting for approval", m.ApprovalURL)
+    m, err = a.AwaitMandate(ctx, m)
+}
+client, err := m.Gateway().Client() // every call is held to the mandate
 ```
 
 A request the gateway refuses with HTTP 401 or 403 fails with a `*agent.GatewayError` that carries the reason. A refused tool call is a result: read it with `agent.ReadResult`.

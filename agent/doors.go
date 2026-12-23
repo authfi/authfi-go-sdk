@@ -8,7 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
+	"regexp"
 	"strings"
+
+	"golang.org/x/oauth2"
 
 	"github.com/authfi/authfi-go-sdk"
 )
@@ -23,14 +27,16 @@ const (
 // one door, so the Gateway holds one for each and sends a request only the token of the door it
 // goes to. Get one with Agent.Gateway.
 type Gateway struct {
-	mcp, llm *Agent
+	issuer   string
+	mcp, llm oauth2.TokenSource
 }
 
 // Gateway returns the project's gateway doors with this agent's own tokens, bound to the agent's key
 // when its tokens are bound.
 func (a *Agent) Gateway() *Gateway {
 	a.doorsOnce.Do(func() {
-		a.doors = &Gateway{mcp: a.forResource(a.issuer + mcpPath), llm: a.forResource(a.issuer + llmPath)}
+		a.doors = &Gateway{issuer: a.issuer,
+			mcp: a.forResource(a.issuer + mcpPath).TokenSource(), llm: a.forResource(a.issuer + llmPath).TokenSource()}
 	})
 	return a.doors
 }
@@ -48,10 +54,10 @@ func (a *Agent) forResource(resource string) *Agent {
 }
 
 // MCPURL is the MCP gateway endpoint, <issuer>/gateway/mcp: give it to an MCP client.
-func (g *Gateway) MCPURL() string { return g.mcp.issuer + mcpPath }
+func (g *Gateway) MCPURL() string { return g.issuer + mcpPath }
 
 // LLMURL is the AI gateway, <issuer>/gateway/llm.
-func (g *Gateway) LLMURL() string { return g.llm.issuer + llmPath }
+func (g *Gateway) LLMURL() string { return g.issuer + llmPath }
 
 // ModelBaseURL is the base URL to give a model provider's SDK: <issuer>/gateway/llm for "anthropic"
 // (those SDKs add /v1/messages), <issuer>/gateway/llm/v1 for "openai" and compatible clients.
@@ -73,35 +79,53 @@ func (g *Gateway) Client() (*http.Client, error) {
 }
 
 // Transport returns an http.RoundTripper for the gateways. Each request carries the token of its
-// door, proved with the agent's key when the token is bound, and goes to the project's origin only.
+// door, proved with the agent's key when the token is bound, and goes to that door only: a request
+// for any other address fails with ErrDestinationNotAllowed and is not sent.
 // A request the gateway refuses with HTTP 401 or 403 fails with a *GatewayError that gives the
 // reason. A refused tool call is a tool result, read with ReadResult.
 func (g *Gateway) Transport(base http.RoundTripper) (http.RoundTripper, error) {
-	origin := issuerOrigin(g.mcp.issuer)
-	mcp, err := Transport(g.mcp.TokenSource(), base, origin)
+	origin := issuerOrigin(g.issuer)
+	mcp, err := Transport(g.mcp, base, origin)
 	if err != nil {
 		return nil, err
 	}
-	llm, err := Transport(g.llm.TokenSource(), base, origin)
+	llm, err := Transport(g.llm, base, origin)
 	if err != nil {
 		return nil, err
 	}
-	u, err := url.Parse(g.LLMURL())
-	if err != nil {
+	m, merr := url.Parse(g.MCPURL())
+	l, lerr := url.Parse(g.LLMURL())
+	if merr != nil || lerr != nil {
 		return nil, errors.New("agent: the issuer is not a URL")
 	}
-	return &doorTransport{mcp: mcp, llm: llm, llmPath: u.Path}, nil
+	return &doorTransport{mcp: mcp, llm: llm, mcpPath: m.Path, llmPath: l.Path}, nil
 }
 
 type doorTransport struct {
-	mcp, llm http.RoundTripper
-	llmPath  string
+	mcp, llm         http.RoundTripper
+	mcpPath, llmPath string
+}
+
+// atDoor reports whether p is the door's path or below it. A path that a server could read as
+// another one (dot segments, an empty segment, an encoded character) is at no door.
+func atDoor(u *url.URL, door string) bool {
+	p := u.Path
+	if u.RawPath != "" || strings.Contains(u.EscapedPath(), "%") || strings.Contains(p, "\\") || path.Clean(p) != strings.TrimSuffix(p, "/") {
+		return false
+	}
+	return p == door || strings.HasPrefix(p, door+"/")
 }
 
 func (d *doorTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	rt := d.mcp
-	if p := req.URL.Path; p == d.llmPath || strings.HasPrefix(p, d.llmPath+"/") {
+	var rt http.RoundTripper
+	switch {
+	case atDoor(req.URL, d.mcpPath):
+		rt = d.mcp
+	case atDoor(req.URL, d.llmPath):
 		rt = d.llm
+	default:
+		closeBody(req)
+		return nil, ErrDestinationNotAllowed
 	}
 	resp, err := rt.RoundTrip(req)
 	if err != nil || (resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden) {
@@ -151,7 +175,7 @@ func gatewayError(resp *http.Response, body []byte) *GatewayError {
 		}
 		e.Code, e.Reason = str("code", "type", "error"), str("message", "error_description")
 	}
-	challenge := resp.Header.Get("WWW-Authenticate")
+	challenge := strings.Join(resp.Header.Values("WWW-Authenticate"), ", ")
 	if e.Reason == "" {
 		e.Reason = authfi.Scrub(challengeParam(challenge, "error_description"))
 	}
@@ -161,11 +185,14 @@ func gatewayError(resp *http.Response, body []byte) *GatewayError {
 	return e
 }
 
+var challengeParams = regexp.MustCompile(`(?:^|[\s,])(error|error_description)="([^"]*)"`)
+
+// challengeParam is the first value of the parameter name in the challenges.
 func challengeParam(challenge, name string) string {
-	_, rest, ok := strings.Cut(challenge, name+`="`)
-	if !ok {
-		return ""
+	for _, m := range challengeParams.FindAllStringSubmatch(challenge, -1) {
+		if m[1] == name {
+			return m[2]
+		}
 	}
-	v, _, _ := strings.Cut(rest, `"`)
-	return v
+	return ""
 }

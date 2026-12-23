@@ -10,6 +10,11 @@ github.com/authfi/authfi-go-sdk@v0.2.0`).
 
 - **`Agent.Gateway()`**: the project's gateway doors (`/gateway/mcp`, `/gateway/llm`), a token for each, `MCPURL`,
   `LLMURL`, `ModelBaseURL`, `Client` and `Transport`, and `*GatewayError` with the reason of a refused request.
+- `TokenSource()` of an agent whose tokens are bound answers `TokenType` `DPoP`. A client that reads only the token,
+  such as `oauth2.Transport`, sends no proof and is refused: use `agent.Transport`. `Transport` sends no bound token whose
+  key it cannot get.
+- **Mandates**: `Agent.RequestMandate` and `AwaitMandate` start a task for a person, and `Mandate.Gateway()` makes every
+  call inside it.
 - **`agent.Transport` proves a bound token**: a token source of an instance, or of an agent built `WithDPoP`, is sent as
   `Authorization: DPoP` with a proof per request. `DPoPTransport` is unchanged.
 

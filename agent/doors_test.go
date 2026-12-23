@@ -1,11 +1,15 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+
+	"golang.org/x/oauth2"
 )
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -45,7 +49,7 @@ func TestDoorTransportSendsEachDoorItsOwn(t *testing.T) {
 			return answer(status, nil, `{"message":"no"}`), nil
 		})
 	}
-	d := &doorTransport{mcp: mark("mcp", 200), llm: mark("llm", 403), llmPath: "/gateway/llm"}
+	d := &doorTransport{mcp: mark("mcp", 200), llm: mark("llm", 403), mcpPath: "/gateway/mcp", llmPath: "/gateway/llm"}
 	get := func(path string) error {
 		req, _ := http.NewRequest(http.MethodPost, "https://acme.authfi.io"+path, nil)
 		resp, err := d.RoundTrip(req)
@@ -80,7 +84,104 @@ func TestGatewayAddresses(t *testing.T) {
 			t.Errorf("got %s want %s", got, want)
 		}
 	}
-	if g.mcp.resource != g.MCPURL() || g.llm.resource != g.LLMURL() || g.mcp.inst != a.inst || g.llm.sem != a.sem {
-		t.Fatal("each door asks for its own resource as the same instance")
+	for _, door := range []string{g.MCPURL(), g.LLMURL()} {
+		sib := a.forResource(door)
+		if sib.resource != door || sib.inst != a.inst || sib.sem != a.sem {
+			t.Fatal("each door asks for its own resource as the same instance")
+		}
+	}
+}
+
+func TestDoorTransportRefusesEveryOtherAddress(t *testing.T) {
+	sent := 0
+	count := roundTrip(func(*http.Request) (*http.Response, error) { sent++; return answer(200, nil, ""), nil })
+	d := &doorTransport{mcp: count, llm: count, mcpPath: "/gateway/mcp", llmPath: "/gateway/llm"}
+	for _, p := range []string{"/gateway/mcpx", "/gateway/llmx", "/apis/x", "/oauth/token", "/gateway", "/gateway/mcp/../llm",
+		"/gateway/mcp//x", "/gateway/mcp%2f..%2fx", "/gateway/mcp/%2e%2e/x"} {
+		req, err := http.NewRequest(http.MethodGet, "https://acme.authfi.io"+p, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.RoundTrip(req); !errors.Is(err, ErrDestinationNotAllowed) {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if sent != 0 {
+		t.Fatalf("%d requests were sent", sent)
+	}
+}
+
+// An instance through Gateway().Client(): each door gets its own token, sent as DPoP with a proof
+// that names the address and the token, and a server nonce is echoed.
+func TestAnInstanceThroughTheGatewayClient(t *testing.T) {
+	p := newInstPlatform(t)
+	type seen struct{ auth, proof string }
+	var got []seen
+	platform := p.srv.Config.Handler
+	p.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/gateway/") {
+			platform.ServeHTTP(w, r)
+			return
+		}
+		got = append(got, seen{r.Header.Get("Authorization"), r.Header.Get(headerDPoP)})
+		if _, claims, err := jwtParts(r.Header.Get(headerDPoP)); err != nil || claims["nonce"] != "gw-1" {
+			w.Header().Set(headerDPoPNonce, "gw-1")
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	})
+	a := p.instanceWith(KubernetesEvidence(writeToken(t, p, "a")))
+	client, err := a.Gateway().Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Post(a.Gateway().MCPURL(), "application/json", strings.NewReader("{}"))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("%v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+	last := got[len(got)-1]
+	token := strings.TrimPrefix(last.auth, "DPoP ")
+	_, claims, err := jwtParts(last.proof)
+	if err != nil || token == last.auth {
+		t.Fatalf("not sent as DPoP: %v", err)
+	}
+	sum := sha256.Sum256([]byte(token))
+	if claims["ath"] != base64.RawURLEncoding.EncodeToString(sum[:]) || claims["htu"] != a.Gateway().MCPURL() || claims["htm"] != "POST" {
+		t.Fatalf("proof claims: %v", claims)
+	}
+	if r := p.tokenReqs[len(p.tokenReqs)-1].form.Get("resource"); r != a.Gateway().MCPURL() {
+		t.Fatalf("resource %q", r)
+	}
+}
+
+// A wrapper that keeps the token keeps its key; one that rebuilds the token loses it, and the
+// bound token is not sent.
+func TestABoundTokenNeverLeavesWithoutItsProof(t *testing.T) {
+	p := newInstPlatform(t)
+	a := p.instanceWith(KubernetesEvidence(writeToken(t, p, "a")))
+	sent := []string{}
+	base := roundTrip(func(r *http.Request) (*http.Response, error) {
+		sent = append(sent, r.Header.Get("Authorization"))
+		return answer(200, nil, ""), nil
+	})
+	send := func(src oauth2.TokenSource) error {
+		rt, err := Transport(src, base, "https://api.example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, _ := http.NewRequest(http.MethodGet, "https://api.example.com/x", nil)
+		_, err = rt.RoundTrip(req)
+		return err
+	}
+	if err := send(oauth2.ReuseTokenSource(nil, a.TokenSource())); err != nil || !strings.HasPrefix(sent[0], "DPoP ") {
+		t.Fatalf("%v %v", err, sent)
+	}
+	tok, err := a.TokenSource().Token()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebuilt := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: tok.AccessToken, TokenType: tok.TokenType, Expiry: tok.Expiry})
+	if err := send(rebuilt); !errors.Is(err, errBoundWithoutKey) || len(sent) != 1 {
+		t.Fatalf("%v %v", err, sent)
 	}
 }

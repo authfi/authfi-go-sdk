@@ -17,6 +17,9 @@ import (
 // to. The request is not sent.
 var ErrDestinationNotAllowed = errors.New("agent: the token may not be sent to this destination")
 
+var errBoundWithoutKey = errors.New("agent: the token is bound to a key and this token source does not give the key: " +
+	"pass the agent's own TokenSource to Transport, or use DPoPTransport with the key")
+
 type transport struct {
 	src     oauth2.TokenSource
 	base    http.RoundTripper
@@ -77,6 +80,11 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	key := t.dpop
 	if key == nil {
 		key, _ = tok.Extra(boundKeyExtra).(*Key)
+	}
+	if key == nil && strings.EqualFold(tok.TokenType, headerDPoP) {
+		// A bound token never leaves without its proof: a wrapper that rebuilt the token lost its key.
+		closeBody(req)
+		return nil, errBoundWithoutKey
 	}
 	if key == nil {
 		out.Header.Set("Authorization", "Bearer "+tok.AccessToken)
