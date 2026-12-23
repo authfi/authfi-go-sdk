@@ -2,9 +2,9 @@
 
 All notable changes to this module. It follows [Semantic Versioning](https://semver.org): before 1.0 a minor
 version may break, but only with an entry here. The module is versioned by git tag (`go get
-github.com/authfi/authfi-go-sdk@v0.2.0`).
+github.com/authfi/authfi-go-sdk@v0.3.0`).
 
-## Unreleased
+## 0.3.0
 
 ### Added
 
@@ -14,6 +14,8 @@ github.com/authfi/authfi-go-sdk@v0.2.0`).
 - `TokenSource()` of an agent whose tokens are bound answers `TokenType` `DPoP`. A client that reads only the token,
   such as `oauth2.Transport`, sends no proof and is refused: use `agent.Transport`. `Transport` sends no bound token whose
   key it cannot get.
+- A token answer with no OAuth error is reported with its status, the request id and, for an error page, its first
+  line with everything the request sent taken out.
 - **Mandates**: `Agent.RequestMandate` and `AwaitMandate` start a task for a person, and `Mandate.Gateway()` makes every
   call inside it.
 - **`agent.Transport` proves a bound token**: a token source of an instance, or of an agent built `WithDPoP`, is sent as
