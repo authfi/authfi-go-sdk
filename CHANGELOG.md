@@ -6,14 +6,20 @@ github.com/authfi/authfi-go-sdk@v0.3.0`).
 
 ## 0.3.0 - 2026-12-24
 
+### Changed
+
+- `TokenSource()` of an agent whose tokens are bound answers `TokenType` `DPoP`. A client that reads only the token,
+  such as `oauth2.Transport`, sends no proof and is refused: use `agent.Transport`. `Transport` sends no bound token whose
+  key it cannot get.
+- **A refused sign-in is held, not asked again on every call**: after the platform answers 401, 403 or 429, `Token`
+  answers the same refusal from memory until the next attempt is due. The wait starts at 5 seconds, doubles up to 15
+  minutes and honours `Retry-After`; `WithRefusalBackoff` sets it.
+
 ### Added
 
 - A request stopped by the network in front of AuthFi says so, with the reference to quote.
 - **`Agent.Gateway()`**: the project's gateway doors (`/gateway/mcp`, `/gateway/llm`), a token for each, `MCPURL`,
   `LLMURL`, `ModelBaseURL`, `Client` and `Transport`, and `*GatewayError` with the reason of a refused request.
-- `TokenSource()` of an agent whose tokens are bound answers `TokenType` `DPoP`. A client that reads only the token,
-  such as `oauth2.Transport`, sends no proof and is refused: use `agent.Transport`. `Transport` sends no bound token whose
-  key it cannot get.
 - A token answer with no OAuth error is reported with its status, the request id and, for an error page, its first
   line with everything the request sent taken out.
 - **Mandates**: `Agent.RequestMandate` and `AwaitMandate` start a task for a person, and `Mandate.Gateway()` makes every
