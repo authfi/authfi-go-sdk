@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -74,14 +75,25 @@ func answerLine(status int, body []byte, req *http.Request) string {
 	return line
 }
 
+const stoppedWords = "the request was stopped in front of AuthFi, before it reached the service"
+
+// rayShape is what a reference must look like to be quoted: it comes from a header and goes into logs.
+var rayShape = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
 // stoppedInFront is what to tell a developer about a 403 that is a web page from the network in front
-// of AuthFi and not an answer of AuthFi's; empty for any other answer.
+// of AuthFi; empty for any other answer. AuthFi puts X-Request-Id on its own answers, including a
+// model provider's page it passes on.
 func stoppedInFront(status int, h http.Header) string {
 	ray := h.Get("Cf-Ray")
-	if status != http.StatusForbidden || ray == "" || !strings.HasPrefix(h.Get("Content-Type"), "text/html") {
+	media, _, _ := strings.Cut(h.Get("Content-Type"), ";")
+	if status != http.StatusForbidden || ray == "" || h.Get("X-Request-Id") != "" ||
+		!strings.EqualFold(strings.TrimSpace(media), "text/html") {
 		return ""
 	}
-	return "the request was stopped in front of AuthFi, before it reached the service; reference " + authfi.Scrub(ray)
+	if !rayShape.MatchString(ray) {
+		return stoppedWords
+	}
+	return stoppedWords + "; reference " + ray
 }
 
 func orElse(a, b string) string {
