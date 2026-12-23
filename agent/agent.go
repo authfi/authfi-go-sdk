@@ -267,6 +267,18 @@ type reply struct {
 	body       []byte
 	nonce      string        // the DPoP-Nonce header, when the endpoint sent one
 	retryAfter time.Duration // the Retry-After header, zero when none
+	requestID  string        // X-Request-Id and Cf-Ray of the answer, when sent
+}
+
+// answerID is how an answer is found in the logs: the platform's request id and the edge's ray.
+func answerID(h http.Header) string {
+	ids := []string{}
+	for _, name := range []string{"X-Request-Id", "Cf-Ray"} {
+		if v := h.Get(name); v != "" {
+			ids = append(ids, name+" "+v)
+		}
+	}
+	return authfi.Scrub(strings.Join(ids, ", "))
 }
 
 func (a *Agent) do(req *http.Request) (reply, error) {
@@ -281,7 +293,7 @@ func (a *Agent) do(req *http.Request) (reply, error) {
 		return reply{}, errors.New("the reply could not be read")
 	}
 	return reply{status: resp.StatusCode, body: body, nonce: resp.Header.Get(headerDPoPNonce),
-		retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}, nil
+		retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), requestID: answerID(resp.Header)}, nil
 }
 
 // scrubbedNetError keeps the failure and drops the URL, which may carry a query a caller built.
@@ -458,6 +470,7 @@ func (a *Agent) mint(ctx context.Context) (Token, error) {
 			continue
 		}
 		tok, err := parseToken(r.status, r.body, a.now(), assertion.Reveal())
+		err = withAnswerID(err, r)
 		var te *TokenError
 		if errors.As(err, &te) {
 			te.RetryAfter = r.retryAfter

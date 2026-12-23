@@ -246,6 +246,7 @@ func (a *Agent) Exchange(ctx context.Context, subject authfi.Secret, scope []str
 		}
 		tok, err := parseToken(r.status, r.body, a.now(), subject.Reveal(), own.Reveal())
 		if err != nil {
+			err = withAnswerID(err, r)
 			a.logRefusal("token_exchange", err)
 		}
 		return tok, err

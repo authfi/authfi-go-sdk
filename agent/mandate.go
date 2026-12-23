@@ -129,6 +129,7 @@ func (a *Agent) RequestMandate(ctx context.Context, template string, subject aut
 func (a *Agent) heldMandate(r reply, id string, secrets ...string) (*Mandate, error) {
 	tok, err := parseToken(r.status, r.body, a.now(), secrets...)
 	if err != nil {
+		err = withAnswerID(err, r)
 		a.logRefusal("mandate", err)
 		return nil, err
 	}
@@ -193,7 +194,7 @@ func (a *Agent) AwaitMandate(ctx context.Context, m *Mandate) (*Mandate, error) 
 		case te.Code == CodeAuthorizationPending:
 		default:
 			a.logRefusal("mandate_poll", te)
-			return nil, te
+			return nil, withAnswerID(te, r)
 		}
 	}
 }

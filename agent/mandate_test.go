@@ -129,3 +129,16 @@ func TestPendingMandate(t *testing.T) {
 		}
 	}
 }
+
+// A refusal from in front of the service says what it was and how to find it.
+func TestAnAnswerWithNoOAuthErrorExplainsItself(t *testing.T) {
+	err := withAnswerID(tokenFailure(403, []byte("error code: 1020\nmore")), reply{status: 403, requestID: "Cf-Ray abc"})
+	for _, want := range []string{"http_403", "error code: 1020", "Cf-Ray abc"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q does not say %q", err.Error(), want)
+		}
+	}
+	if strings.Contains(err.Error(), "more") {
+		t.Errorf("only the first line: %q", err.Error())
+	}
+}
