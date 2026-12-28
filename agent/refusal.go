@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,16 +23,77 @@ const (
 // asks once per cap while an operator fixes the cause. The first success clears it. A zero value
 // takes its default: 5 seconds, 15 minutes and 20 refusals. A 503 with Retry-After is held for that
 // long, up to cap.
+//
+// The wait belongs to the sign-in: every Agent of this process with the same issuer, agent id, key or
+// evidence, configuration and resource shares it, with the settings of the first one made.
 func WithRefusalBackoff(base, cap time.Duration, quietAfter int) Option {
 	return func(a *Agent) {
 		a.refusal.base, a.refusal.cap, a.refusal.quietAfter = base, cap, quietAfter
 	}
 }
 
-// refusalState is the agent's memory of being refused. It is guarded by the same lock as the token.
+// maxSharedWaits bounds the sign-ins whose wait a process keeps; the oldest goes first.
+const maxSharedWaits = 1024
+
+// sharedWaits are the waits of this process, by sign-in.
+var sharedWaits = waitTable{byKey: map[string]*refusalState{}}
+
+type waitTable struct {
+	mu    sync.Mutex
+	byKey map[string]*refusalState
+	order []string // the oldest first
+}
+
+// share returns the state kept for key, keeping mine when there is none.
+func (t *waitTable) share(key string, mine *refusalState) *refusalState {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if kept, ok := t.byKey[key]; ok {
+		return kept
+	}
+	if len(t.order) >= maxSharedWaits {
+		delete(t.byKey, t.order[0])
+		t.order = append(t.order[:0], t.order[1:]...)
+	}
+	t.byKey[key], t.order = mine, append(t.order, key)
+	return mine
+}
+
+// signIn names what this agent signs in as. It holds no secret: a key is named by its thumbprint.
+func (a *Agent) signIn() string {
+	parts := []string{a.issuer, a.id, a.resource, a.apiOrigin, a.imageDigest}
+	if a.key != nil {
+		parts = append(parts, "key", a.key.Thumbprint())
+	}
+	if a.dpop != nil {
+		parts = append(parts, "dpop", a.dpop.Thumbprint())
+	}
+	if a.inst != nil {
+		parts = append(parts, a.inst.evidence.Kind(), evidenceSource(a.inst.evidence),
+			strconv.Itoa(a.inst.cfg.Version), a.inst.cfg.Digest, strconv.FormatBool(a.inst.cfg.observe))
+	}
+	return strings.Join(parts, "\x00")
+}
+
+// evidenceSource is where the evidence comes from: the token file, or the device key.
+func evidenceSource(ev Evidence) string {
+	switch e := ev.(type) {
+	case *kubernetesEvidence:
+		return e.path
+	case deviceEvidence:
+		return e.key.Thumbprint()
+	}
+	return ""
+}
+
+// refusalState is the memory of being refused, shared by the agents of one sign-in.
 type refusalState struct {
 	base, cap  time.Duration
 	quietAfter int
+
+	mu     sync.Mutex
+	asking bool // an agent is making the attempt that was due; the others answer from memory
+	round  int  // moves with every wait given, so attempts that were under way together count once
 
 	consecutive int
 	until       time.Time
@@ -59,14 +121,71 @@ func isRefusal(e *TokenError) bool {
 	return e.Status == http.StatusTooManyRequests || final(e)
 }
 
-// held returns the refusal to answer with while the next attempt is not due, or nil when one may be made.
-func (r *refusalState) held(now time.Time) *TokenError {
-	if r.err == nil || !now.Before(r.until) {
-		return nil
+// attempt is one request for a token that the state admitted.
+type attempt struct {
+	state  *refusalState
+	round  int
+	chosen bool // this attempt asks for every agent of the sign-in
+}
+
+// begin admits an attempt, or returns the refusal to answer with: the next attempt is not due, or
+// another agent is making it. An admitted attempt must be ended.
+func (r *refusalState) begin(now time.Time) (attempt, *TokenError) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err == nil {
+		return attempt{state: r, round: r.round}, nil
 	}
+	if r.asking || now.Before(r.until) {
+		return attempt{}, r.held(now)
+	}
+	r.asking = true
+	return attempt{state: r, round: r.round, chosen: true}, nil
+}
+
+// end lets another agent make the next attempt.
+func (at attempt) end() {
+	if at.chosen {
+		at.state.mu.Lock()
+		at.state.asking = false
+		at.state.mu.Unlock()
+	}
+}
+
+// refused records the refusal of this attempt. first and quiet say whether it is the first in a row
+// and whether it moved the sign-in into the quiet state.
+func (at attempt) refused(err *TokenError, now time.Time) (wait time.Duration, first, quiet bool) {
+	r := at.state
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.round != at.round {
+		return r.until.Sub(now), false, false
+	}
+	wait, quiet = r.refused(err, now)
+	return wait, r.consecutive == 1, quiet
+}
+
+// unavailable records an answer that says when to come back, unless a wait was given meanwhile.
+func (at attempt) unavailable(err *TokenError, now time.Time) {
+	at.state.mu.Lock()
+	defer at.state.mu.Unlock()
+	if at.state.round == at.round {
+		at.state.unavailable(err, now)
+	}
+}
+
+// accepted forgets the refusals and reports how many there were.
+func (at attempt) accepted() int {
+	at.state.mu.Lock()
+	defer at.state.mu.Unlock()
+	return at.state.cleared()
+}
+
+// held is the refusal to answer with from memory. The caller holds the lock, as for the methods below.
+func (r *refusalState) held(now time.Time) *TokenError {
 	h := *r.err
 	said := "[held refusal: no request was sent; the next attempt is allowed in " +
-		strconv.FormatInt(int64((r.until.Sub(now)+time.Second-1)/time.Second), 10) + "s"
+		strconv.FormatInt(max(int64((r.until.Sub(now)+time.Second-1)/time.Second), 1), 10) + "s"
 	if final(&h) {
 		said += "; " + needsAPerson
 	}
@@ -91,6 +210,7 @@ func (r *refusalState) refused(err *TokenError, now time.Time) (wait time.Durati
 		quietAfter = defaultRefusalQuietAfter
 	}
 	r.consecutive++
+	r.round++
 	window := base
 	for i := 1; i < r.consecutive && window < capd; i++ {
 		window *= 2
@@ -131,6 +251,7 @@ func (r *refusalState) unavailable(err *TokenError, now time.Time) {
 		wait = capd
 	}
 	r.err, r.until = err, now.Add(wait)
+	r.round++
 }
 
 // cleared forgets the refusals after a success and reports how many there were.

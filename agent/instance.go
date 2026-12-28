@@ -146,6 +146,7 @@ func NewInstance(issuer, agentID string, ev Evidence, cfg Configuration, opts ..
 			return nil, fmt.Errorf("agent: api origin: %w", err)
 		}
 	}
+	base.refusal = sharedWaits.share(base.signIn(), base.refusal)
 	return base, nil
 }
 

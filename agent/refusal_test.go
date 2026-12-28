@@ -257,3 +257,127 @@ func TestA503WithRetryAfterIsNotAskedAgainBeforeIt(t *testing.T) {
 		t.Fatalf("%d token requests after Retry-After", n)
 	}
 }
+
+// An Agent made again for the same sign-in takes up the wait: nothing is sent before it ends, and the next one is longer.
+func TestAnAgentMadeAgainKeepsTheWait(t *testing.T) {
+	k := keyFor(t, EdDSA)
+	p := newPlatform(t, k)
+	answerToken(p, 401, "invalid_client", "")
+	for i := 0; i < 50; i++ {
+		a := p.agent(k)
+		topOfJitter(a)
+		if te := tokenOnce(a); te == nil || te.Status != 401 {
+			t.Fatalf("agent %d: %+v", i+1, te)
+		}
+	}
+	if n := len(p.tokenForms(grantClientCreds)); n != 1 {
+		t.Fatalf("%d token requests from 50 agents inside one wait, want 1", n)
+	}
+	p.advance(6 * time.Second)
+	tokenOnce(p.agent(k))
+	p.advance(6 * time.Second) // the second wait is 10 s
+	tokenOnce(p.agent(k))
+	if n := len(p.tokenForms(grantClientCreds)); n != 2 {
+		t.Fatalf("%d token requests, want 2: the second wait is longer than the first", n)
+	}
+}
+
+// The gateway doors of an agent made again keep their waits too.
+func TestAGatewayMadeAgainKeepsTheWait(t *testing.T) {
+	k := keyFor(t, EdDSA)
+	p := newPlatform(t, k)
+	answerToken(p, 401, "invalid_client", "")
+	for i := 0; i < 5; i++ {
+		if _, err := p.agent(k).Gateway().mcp.Token(); err == nil {
+			t.Fatal("a refused agent got a token")
+		}
+	}
+	if n := len(p.tokenForms(grantClientCreds)); n != 1 {
+		t.Fatalf("%d token requests from 5 gateways inside one wait, want 1", n)
+	}
+}
+
+// Another agent, key, resource or configuration is another sign-in and has no part in the wait.
+func TestAnotherSignInDoesNotShareTheWait(t *testing.T) {
+	k, ev := keyFor(t, EdDSA), KubernetesEvidence("/one")
+	of := func(a *Agent, err error) *refusalState {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.refusal
+	}
+	const issuer = "http://localhost:1"
+	cfg := Configuration{Version: 3, Digest: testCfgDigest}
+	if of(NewInstance(issuer, "agt_1", ev, cfg)) != of(NewInstance(issuer, "agt_1", KubernetesEvidence("/one"), cfg)) {
+		t.Fatal("the same sign-in has two waits")
+	}
+	seen := map[*refusalState]string{}
+	for name, r := range map[string]*refusalState{
+		"a key":                 of(New(issuer, "agt_1", k)),
+		"another agent":         of(New(issuer, "agt_2", k)),
+		"another key":           of(New(issuer, "agt_1", keyFor(t, ES256))),
+		"another resource":      of(New(issuer, "agt_1", k, WithResource("https://api.example.com"))),
+		"another issuer":        of(New("http://localhost:2", "agt_1", k)),
+		"an instance":           of(NewInstance(issuer, "agt_1", ev, cfg)),
+		"another configuration": of(NewInstance(issuer, "agt_1", ev, Configuration{Version: 4, Digest: testCfgDigest})),
+		"another token file":    of(NewInstance(issuer, "agt_1", KubernetesEvidence("/two"), cfg)),
+	} {
+		if other, ok := seen[r]; ok {
+			t.Errorf("%s and %s share one wait", name, other)
+		}
+		seen[r] = name
+	}
+}
+
+// When the wait ends one agent asks and the others answer from memory; attempts under way together count as one refusal.
+func TestOneAttemptIsMadeForAllWhenTheWaitEnds(t *testing.T) {
+	r := &refusalState{rnd: func() float64 { return 1 }}
+	now, no := time.Unix(1000, 0), &TokenError{Status: 401}
+	one, _ := r.begin(now)
+	two, held := r.begin(now)
+	if held != nil {
+		t.Fatal("an attempt was held before any refusal")
+	}
+	one.refused(no, now)
+	if wait, first, _ := two.refused(no, now); r.consecutive != 1 || first || wait != 5*time.Second {
+		t.Fatalf("two attempts under way together: %d refusals, wait %v", r.consecutive, wait)
+	}
+	one.end()
+	two.end()
+
+	now = now.Add(5 * time.Second)
+	asks, held := r.begin(now)
+	if held != nil {
+		t.Fatalf("the attempt that is due was held: %v", held)
+	}
+	if _, held := r.begin(now); held == nil {
+		t.Fatal("a second agent asked while the first was asking")
+	}
+	asks.end()
+	again, held := r.begin(now)
+	if held != nil {
+		t.Fatal("no agent could ask after an attempt that ended without an answer")
+	}
+	again.accepted()
+	again.end()
+	if _, held := r.begin(now); held != nil || r.consecutive != 0 {
+		t.Fatalf("held after a success: %v", held)
+	}
+}
+
+// The waits a process keeps are bounded, and the oldest makes room.
+func TestTheSharedWaitsAreBounded(t *testing.T) {
+	table := waitTable{byKey: map[string]*refusalState{}}
+	first := &refusalState{}
+	table.share("0", first)
+	for i := 1; i <= maxSharedWaits; i++ {
+		table.share(fmt.Sprint(i), &refusalState{})
+	}
+	if len(table.byKey) != maxSharedWaits || len(table.order) != maxSharedWaits {
+		t.Fatalf("%d waits kept, want %d", len(table.byKey), maxSharedWaits)
+	}
+	if table.share("0", &refusalState{}) == first {
+		t.Fatal("the oldest wait was not the one that made room")
+	}
+}

@@ -46,12 +46,14 @@ func (a *Agent) Gateway() *Gateway {
 // instance, and a token cache of its own. The two share the mint lock, so an instance attests once
 // at a time.
 func (a *Agent) forResource(resource string) *Agent {
-	return &Agent{
+	door := &Agent{
 		issuer: a.issuer, id: a.id, key: a.key, http: a.http, resource: resource, log: a.log,
 		dpop: a.dpop, inst: a.inst, imageDigest: a.imageDigest, apiOrigin: a.apiOrigin,
 		now: a.now, sleep: a.sleep, sem: a.sem, discSem: make(chan struct{}, 1),
-		refusal: refusalState{base: a.refusal.base, cap: a.refusal.cap, quietAfter: a.refusal.quietAfter},
+		refusal: &refusalState{base: a.refusal.base, cap: a.refusal.cap, quietAfter: a.refusal.quietAfter},
 	}
+	door.refusal = sharedWaits.share(door.signIn(), door.refusal)
+	return door
 }
 
 // MCPURL is the MCP gateway endpoint, <issuer>/gateway/mcp: give it to an MCP client.
