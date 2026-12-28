@@ -442,13 +442,18 @@ const graceRetry = 10 * time.Second
 // stillValid answers a failed renewal with the cached token when the platform merely could not be
 // reached (no connection, or a 5xx) or the evidence for a new attestation cannot be remade yet (a
 // Kubernetes token not yet rotated) and the token has not expired. A refusal (invalid_client, a
-// refused attestation, a revoked agent) is never softened: the caller learns of it at once.
+// refused attestation, a revoked agent) is never softened: the caller learns of it at once, and while it
+// stands, evidence that cannot be remade does not bring the token back.
 func (a *Agent) stillValid(err error) (Token, bool) {
 	var te *TokenError
 	if a.cached.secret.IsEmpty() || !a.now().Before(a.cached.Expiry) || !errors.As(err, &te) {
 		return Token{}, false
 	}
-	if te.Code != "unreachable" && te.Code != codeEvidenceNotRotated && te.Status < 500 {
+	if te.Code == codeEvidenceNotRotated {
+		if a.refusal.stands() {
+			return Token{}, false
+		}
+	} else if te.Code != "unreachable" && te.Status < 500 {
 		return Token{}, false
 	}
 	grace := graceRetry

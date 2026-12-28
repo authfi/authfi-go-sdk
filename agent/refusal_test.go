@@ -400,6 +400,45 @@ func TestASharedWaitDoesNotHideATokenThatIsStillValid(t *testing.T) {
 	}
 }
 
+// A service-account token that is not rotated yet does not hide a token that is still valid, unless the sign-in was refused.
+func TestEvidenceNotRotatedYetHidesAValidTokenOnlyAfterARefusal(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		served bool
+	}{{503, true}, {401, false}} {
+		t.Run(fmt.Sprint(c.status), func(t *testing.T) {
+			p := newInstPlatform(t)
+			p.attestTTL = p.tokenTTL
+			a := p.instanceWith(KubernetesEvidence(writeToken(t, p, "a")))
+			tok, err := a.Token(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.advance(tok.Expiry.Sub(p.clock()) - 30*time.Second)
+			p.script(func() { p.attestStatus = c.status })
+			freshEvidence(t, p, a, "b")
+			if te := tokenOnce(a); (te == nil) != c.served {
+				t.Fatalf("after the %d: %+v, want served %v", c.status, te, c.served)
+			}
+			p.advance(12 * time.Second) // the wait is over and the file still holds the token that attempt used
+			te := tokenOnce(a)
+			if c.served && te != nil {
+				t.Fatalf("the valid token was not served: %+v", te)
+			}
+			if !c.served && (te == nil || te.Code != codeEvidenceNotRotated) {
+				t.Fatalf("after a refusal: %+v, want %s", te, codeEvidenceNotRotated)
+			}
+			if n := p.count("POST " + attestPath); n != 2 {
+				t.Fatalf("%d attests, want 2", n)
+			}
+			p.advance(20 * time.Second)
+			if tokenOnce(a) == nil {
+				t.Fatal("a token was served after it expired")
+			}
+		})
+	}
+}
+
 // An attestation made while waiting for a person takes part in the wait: a refusal lengthens it and a success clears it.
 func TestAnAttestationForAPollSharesTheWait(t *testing.T) {
 	p := newInstPlatform(t)

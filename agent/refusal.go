@@ -271,6 +271,13 @@ func (r *refusalState) unavailable(err *TokenError, now time.Time) {
 	r.round++
 }
 
+// stands reports whether the failure held in memory is a refusal.
+func (r *refusalState) stands() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.err != nil && isRefusal(r.err)
+}
+
 // cleared forgets the refusals after a success and reports how many there were.
 func (r *refusalState) cleared() int {
 	n := r.consecutive
