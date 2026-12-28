@@ -75,6 +75,7 @@ func newPlatform(t *testing.T, key *Key) *platform {
 	_, p.tokenKey, _ = ed25519.GenerateKey(rand.Reader)
 	p.srv = httptest.NewServer(http.HandlerFunc(p.serve))
 	t.Cleanup(p.srv.Close)
+	t.Cleanup(forgetSharedWaits)
 	return p
 }
 

@@ -60,7 +60,7 @@ type Agent struct {
 	sem      chan struct{} // guards the cached token: a one-slot lock that a context can leave
 	cached   Token
 	renewAt  time.Time
-	refusal  refusalState // after a 401, 403 or 429, Token answers from here until the next attempt is due
+	refusal  *refusalState // after a 401, 403 or 429, Token answers from here until the next attempt is due
 	discSem  chan struct{}
 	disc     discovered
 	discTime time.Time
@@ -114,6 +114,7 @@ func New(issuer, agentID string, key *Key, opts ...Option) (*Agent, error) {
 		return nil, err
 	}
 	a.key = key
+	a.refusal = sharedWaits.share(a.signIn(), a.refusal)
 	return a, nil
 }
 
@@ -134,6 +135,7 @@ func newAgent(issuer, agentID string, opts ...Option) (*Agent, error) {
 		sleep:   sleepCtx,
 		sem:     make(chan struct{}, 1),
 		discSem: make(chan struct{}, 1),
+		refusal: &refusalState{},
 	}
 	for _, o := range opts {
 		o(a)
@@ -375,32 +377,25 @@ func (a *Agent) Token(ctx context.Context) (Token, error) {
 	}
 	// A platform that refused this agent is not asked again until the backoff allows: a caller that
 	// asks for a token on every request would otherwise attest, and be refused, on every request.
-	if held := a.refusal.held(a.now()); held != nil {
+	try, held := a.refusal.begin(a.now())
+	if held != nil {
+		if tok, ok := a.stillValid(held); ok {
+			return tok, nil
+		}
 		return Token{}, held
 	}
+	defer try.end()
 	tok, err := a.mint(ctx)
 	if err != nil {
 		if held, ok := a.stillValid(err); ok {
 			return held, nil
 		}
-		var te *TokenError
-		if errors.As(err, &te) && te.Status == http.StatusServiceUnavailable && te.RetryAfter > 0 {
-			a.refusal.unavailable(te, a.now())
+		if !a.recordFailure(ctx, try, err) {
+			a.logRefusal("client_credentials", err)
 		}
-		if errors.As(err, &te) && isRefusal(te) {
-			wait, quiet := a.refusal.refused(te, a.now())
-			if a.log != nil && (a.refusal.consecutive == 1 || quiet) {
-				a.log.Warn("agent: refused; backing off", "agent", a.id, "status", te.Status, "code", te.Code,
-					"next_attempt_in", wait.String(), "quiet", quiet)
-			}
-			return Token{}, err
-		}
-		a.logRefusal("client_credentials", err)
 		return Token{}, err
 	}
-	if n := a.refusal.cleared(); n > 0 && a.log != nil {
-		a.log.Info("agent: accepted again", "agent", a.id, "after_refusals", n)
-	}
+	a.recordSuccess(try)
 	skew := renewSkew
 	if life := tok.Expiry.Sub(a.now()); life/2 < skew {
 		skew = life / 2
@@ -412,6 +407,34 @@ func (a *Agent) Token(ctx context.Context) (Token, error) {
 	return tok, nil
 }
 
+// recordFailure gives the sign-in the wait that err calls for, and reports whether err is a refusal.
+func (a *Agent) recordFailure(ctx context.Context, try attempt, err error) bool {
+	var te *TokenError
+	if !errors.As(err, &te) {
+		return false
+	}
+	switch {
+	case isRefusal(te):
+		wait, first, quiet := try.refused(te, a.now())
+		if a.log != nil && (first || quiet) {
+			a.log.Warn("agent: refused; backing off", "agent", a.id, "status", te.Status, "code", te.Code,
+				"next_attempt_in", wait.String(), "quiet", quiet)
+		}
+		return true
+	case te.Status == http.StatusServiceUnavailable && te.RetryAfter > 0:
+		try.unavailable(te, a.now())
+	case (te.Code == codeEvidenceNotRotated || te.Code == codeEvidenceUnavailable) && ctx.Err() == nil:
+		try.noEvidence(a.now())
+	}
+	return false
+}
+
+func (a *Agent) recordSuccess(try attempt) {
+	if n := try.accepted(); n > 0 && a.log != nil {
+		a.log.Info("agent: accepted again", "agent", a.id, "after_refusals", n)
+	}
+}
+
 // graceRetry is how long a still-valid token is used after the platform could not be reached for a
 // renewal, before the next call tries again.
 const graceRetry = 10 * time.Second
@@ -419,13 +442,18 @@ const graceRetry = 10 * time.Second
 // stillValid answers a failed renewal with the cached token when the platform merely could not be
 // reached (no connection, or a 5xx) or the evidence for a new attestation cannot be remade yet (a
 // Kubernetes token not yet rotated) and the token has not expired. A refusal (invalid_client, a
-// refused attestation, a revoked agent) is never softened: the caller learns of it at once.
+// refused attestation, a revoked agent) is never softened: the caller learns of it at once, and while it
+// stands, evidence that cannot be remade does not bring the token back.
 func (a *Agent) stillValid(err error) (Token, bool) {
 	var te *TokenError
 	if a.cached.secret.IsEmpty() || !a.now().Before(a.cached.Expiry) || !errors.As(err, &te) {
 		return Token{}, false
 	}
-	if te.Code != "unreachable" && te.Code != codeEvidenceNotRotated && te.Status < 500 {
+	if te.Code == codeEvidenceNotRotated {
+		if a.refusal.stands() {
+			return Token{}, false
+		}
+	} else if te.Code != "unreachable" && te.Status < 500 {
 		return Token{}, false
 	}
 	grace := graceRetry

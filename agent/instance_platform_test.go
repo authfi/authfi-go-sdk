@@ -93,7 +93,15 @@ func newInstPlatform(t *testing.T) *instPlatform {
 	_, p.signKey, _ = ed25519.GenerateKey(rand.Reader)
 	p.srv = httptest.NewServer(http.HandlerFunc(p.serve))
 	t.Cleanup(p.srv.Close)
+	t.Cleanup(forgetSharedWaits)
 	return p
+}
+
+// forgetSharedWaits drops the waits of a fake platform: a later one may listen on the same port.
+func forgetSharedWaits() {
+	sharedWaits.mu.Lock()
+	defer sharedWaits.mu.Unlock()
+	sharedWaits.byKey, sharedWaits.order = map[string]*refusalState{}, nil
 }
 
 // script changes the fake's scripted behaviour while the server may be handling a request.
