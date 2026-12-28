@@ -10,7 +10,8 @@ github.com/authfi/authfi-go-sdk@v0.2.0`).
 
 - The wait after a refusal belongs to the sign-in: every `Agent` of a process with the same issuer, agent, key or
   evidence, configuration and resource shares it, so making the `Agent` again does not start it over. When it ends, one
-  of them asks for all.
+  of them asks for all. An attestation renewed while waiting for a person takes part in it. A 503 given to one does not
+  hide another's token that is still valid.
 - A 400 that refuses the client (`invalid_client`, `unauthorized_client`, `access_denied`, `config_not_approved`) is
   held like a 401 or 403: no request is sent until the next attempt is due.
 - A held refusal says that it is held, and for a 401, 403 or such a 400 that a person has to act.

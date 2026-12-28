@@ -379,6 +379,9 @@ func (a *Agent) Token(ctx context.Context) (Token, error) {
 	// asks for a token on every request would otherwise attest, and be refused, on every request.
 	try, held := a.refusal.begin(a.now())
 	if held != nil {
+		if tok, ok := a.stillValid(held); ok {
+			return tok, nil
+		}
 		return Token{}, held
 	}
 	defer try.end()
@@ -387,24 +390,12 @@ func (a *Agent) Token(ctx context.Context) (Token, error) {
 		if held, ok := a.stillValid(err); ok {
 			return held, nil
 		}
-		var te *TokenError
-		if errors.As(err, &te) && te.Status == http.StatusServiceUnavailable && te.RetryAfter > 0 {
-			try.unavailable(te, a.now())
+		if !a.recordFailure(ctx, try, err) {
+			a.logRefusal("client_credentials", err)
 		}
-		if errors.As(err, &te) && isRefusal(te) {
-			wait, first, quiet := try.refused(te, a.now())
-			if a.log != nil && (first || quiet) {
-				a.log.Warn("agent: refused; backing off", "agent", a.id, "status", te.Status, "code", te.Code,
-					"next_attempt_in", wait.String(), "quiet", quiet)
-			}
-			return Token{}, err
-		}
-		a.logRefusal("client_credentials", err)
 		return Token{}, err
 	}
-	if n := try.accepted(); n > 0 && a.log != nil {
-		a.log.Info("agent: accepted again", "agent", a.id, "after_refusals", n)
-	}
+	a.recordSuccess(try)
 	skew := renewSkew
 	if life := tok.Expiry.Sub(a.now()); life/2 < skew {
 		skew = life / 2
@@ -414,6 +405,34 @@ func (a *Agent) Token(ctx context.Context) (Token, error) {
 		a.log.Info("agent: token minted", "agent", a.id, "expires", tok.Expiry.UTC().Format(time.RFC3339))
 	}
 	return tok, nil
+}
+
+// recordFailure gives the sign-in the wait that err calls for, and reports whether err is a refusal.
+func (a *Agent) recordFailure(ctx context.Context, try attempt, err error) bool {
+	var te *TokenError
+	if !errors.As(err, &te) {
+		return false
+	}
+	switch {
+	case isRefusal(te):
+		wait, first, quiet := try.refused(te, a.now())
+		if a.log != nil && (first || quiet) {
+			a.log.Warn("agent: refused; backing off", "agent", a.id, "status", te.Status, "code", te.Code,
+				"next_attempt_in", wait.String(), "quiet", quiet)
+		}
+		return true
+	case te.Status == http.StatusServiceUnavailable && te.RetryAfter > 0:
+		try.unavailable(te, a.now())
+	case (te.Code == codeEvidenceNotRotated || te.Code == codeEvidenceUnavailable) && ctx.Err() == nil:
+		try.noEvidence(a.now())
+	}
+	return false
+}
+
+func (a *Agent) recordSuccess(try attempt) {
+	if n := try.accepted(); n > 0 && a.log != nil {
+		a.log.Info("agent: accepted again", "agent", a.id, "after_refusals", n)
+	}
 }
 
 // graceRetry is how long a still-valid token is used after the platform could not be reached for a

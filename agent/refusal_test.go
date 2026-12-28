@@ -366,6 +366,126 @@ func TestOneAttemptIsMadeForAllWhenTheWaitEnds(t *testing.T) {
 	}
 }
 
+// A 503 that another Agent was given does not hide a token that is still valid; a refusal does.
+func TestASharedWaitDoesNotHideATokenThatIsStillValid(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		code   string
+		served bool
+	}{{503, "temporarily_unavailable", true}, {401, "invalid_client", false}} {
+		t.Run(fmt.Sprint(c.status), func(t *testing.T) {
+			k := keyFor(t, EdDSA)
+			p := newPlatform(t, k)
+			has, other := p.agent(k), p.agent(k)
+			tok, err := has.Token(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.advance(tok.Expiry.Sub(p.clock()) - 30*time.Second)
+			answerToken(p, c.status, c.code, "120")
+			if te := tokenOnce(other); te == nil || te.Status != c.status {
+				t.Fatalf("the other agent: %+v", te)
+			}
+			if te := tokenOnce(has); (te == nil) != c.served {
+				t.Fatalf("the agent with a valid token: %+v, want served %v", te, c.served)
+			}
+			if n := len(p.tokenForms(grantClientCreds)); n != 2 {
+				t.Fatalf("%d token requests, want 2: none inside the wait", n)
+			}
+			p.advance(31 * time.Second)
+			if te := tokenOnce(has); te == nil || te.Status != c.status {
+				t.Fatalf("after the token expired: %+v", te)
+			}
+		})
+	}
+}
+
+// An attestation made while waiting for a person takes part in the wait: a refusal lengthens it and a success clears it.
+func TestAnAttestationForAPollSharesTheWait(t *testing.T) {
+	p := newInstPlatform(t)
+	p.attestStatus = 401
+	path := writeToken(t, p, "a")
+	polls, other := p.instanceWith(KubernetesEvidence(path)), p.instanceWith(KubernetesEvidence(path))
+	topOfJitter(polls)
+	hold := func(a *Agent, n string) error {
+		freshEvidence(t, p, a, n)
+		return a.holdAttestation(context.Background())
+	}
+	if hold(polls, "b") == nil || hold(polls, "c") == nil {
+		t.Fatal("a refused instance holds an attestation")
+	}
+	if n := p.count("POST " + attestPath); n != 1 {
+		t.Fatalf("%d attests inside the wait, want 1", n)
+	}
+	p.advance(5 * time.Second)
+	if hold(polls, "d") == nil {
+		t.Fatal("a refused instance holds an attestation")
+	}
+	p.advance(9 * time.Second)
+	freshEvidence(t, p, other, "e")
+	if tokenOnce(other) == nil || p.count("POST "+attestPath) != 2 {
+		t.Fatal("the refusal at the poll did not lengthen the wait")
+	}
+	p.advance(2 * time.Second)
+	p.script(func() { p.attestStatus = 0 })
+	if err := hold(polls, "f"); err != nil {
+		t.Fatal(err)
+	}
+	if err := hold(polls, "g"); err != nil || p.count("POST "+attestPath) != 3 {
+		t.Fatalf("a held attestation was not used: %v", err)
+	}
+	if polls.refusal.consecutive != 0 || polls.refusal.err != nil {
+		t.Fatal("the success at the poll did not clear the wait")
+	}
+	freshEvidence(t, p, other, "h")
+	if te := tokenOnce(other); te != nil {
+		t.Fatalf("the other instance is still held: %+v", te)
+	}
+}
+
+// After a refusal, an attempt that asks for a challenge and finds no new evidence makes the next one wait 5 seconds.
+func TestAnAttemptWithNoNewEvidenceWaitsAfterARefusal(t *testing.T) {
+	p := newInstPlatform(t)
+	p.attestStatus = 401
+	a := p.instanceWith(KubernetesEvidence(writeToken(t, p, "a")))
+	topOfJitter(a)
+	tokenOnce(a)
+	p.advance(6 * time.Second)
+	before := p.count("POST " + challengePath)
+	for i := 0; i < 10; i++ {
+		tokenOnce(a)
+	}
+	if n := p.count("POST "+challengePath) - before; n != 1 {
+		t.Fatalf("%d challenges, want 1", n)
+	}
+	p.advance(6 * time.Second)
+	freshEvidence(t, p, a, "b")
+	tokenOnce(a)
+	if a.refusal.consecutive != 2 {
+		t.Fatalf("consecutive %d, want 2: no evidence is not a refusal", a.refusal.consecutive)
+	}
+}
+
+// A caller that gives up starts no wait: the next one asks at once.
+func TestACancelledAttemptHoldsNobody(t *testing.T) {
+	k := keyFor(t, EdDSA)
+	p := newPlatform(t, k)
+	answerToken(p, 401, "invalid_client", "")
+	a := p.agent(k)
+	topOfJitter(a)
+	tokenOnce(a)
+	p.advance(6 * time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	p.tokenAnswer = func(w http.ResponseWriter) { cancel(); w.WriteHeader(http.StatusNoContent) }
+	if _, err := a.Token(ctx); err == nil {
+		t.Fatal("a cancelled call got a token")
+	}
+	p.tokenAnswer = nil
+	if te := tokenOnce(p.agent(k)); te != nil {
+		t.Fatalf("held after a cancelled attempt: %+v", te)
+	}
+}
+
 // The waits a process keeps are bounded, and the oldest makes room.
 func TestTheSharedWaitsAreBounded(t *testing.T) {
 	table := waitTable{byKey: map[string]*refusalState{}}

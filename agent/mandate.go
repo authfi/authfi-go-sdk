@@ -205,8 +205,20 @@ func (a *Agent) holdAttestation(ctx context.Context) error {
 		return err
 	}
 	defer func() { <-a.sem }()
-	_, err := a.attested(ctx)
-	return err
+	if a.inst.held(a.now(), renewSkew) != nil {
+		return nil
+	}
+	try, held := a.refusal.begin(a.now())
+	if held != nil {
+		return held
+	}
+	defer try.end()
+	if _, err := a.attested(ctx); err != nil {
+		a.recordFailure(ctx, try, err)
+		return err
+	}
+	a.recordSuccess(try)
+	return nil
 }
 
 // postProved posts a form with a DPoP proof of key, and once more with the nonce when asked for one.

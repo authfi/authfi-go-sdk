@@ -174,6 +174,23 @@ func (at attempt) unavailable(err *TokenError, now time.Time) {
 	}
 }
 
+// noEvidence makes the next attempt after a refusal wait the first wait: this one asked for a challenge and then
+// had no evidence to answer it with. It starts no wait when nothing was refused.
+func (at attempt) noEvidence(now time.Time) {
+	r := at.state
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !at.chosen || r.round != at.round {
+		return
+	}
+	wait := r.base
+	if wait <= 0 {
+		wait = defaultRefusalBase
+	}
+	r.until = now.Add(wait)
+	r.round++
+}
+
 // accepted forgets the refusals and reports how many there were.
 func (at attempt) accepted() int {
 	at.state.mu.Lock()
